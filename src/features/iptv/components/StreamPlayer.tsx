@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Circle, Copy, ExternalLink, Maximize2, MonitorUp, PictureInPicture2, RotateCw, Square, Volume2, VolumeX } from 'lucide-react';
+import { AppWindow, Circle, Copy, ExternalLink, Maximize2, MonitorUp, PictureInPicture2, RotateCw, Square, Volume2, VolumeX } from 'lucide-react';
 import Hls from 'hls.js';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,9 @@ import { formatBytes, formatTime } from '@/features/video-editor';
 import { cn } from '@/lib/utils';
 import type { Channel } from '../engine/catalog';
 import { useI18n } from '../engine/i18n';
-import { canRecord, captureFrom, startRecording, startSegmentRecording, type Recording } from '../engine/recorder';
+import { canRecord, captureFrom, isMp4, startRecording, startSegmentRecording, toMp4, type Recording } from '../engine/recorder';
+import { switchChannel } from '../engine/motion';
+import { TimeshiftBar } from './TimeshiftBar';
 
 type Status = 'idle' | 'loading' | 'playing' | 'error';
 /** `errPolicy` is this page's own CSP, so it says nothing about the channel itself. */
@@ -18,14 +20,30 @@ export type ErrorKind = 'errCors' | 'errNetwork' | 'errMedia' | 'errPolicy';
 const isHls = (url: string) => /\.m3u8(\?|$)/i.test(url);
 
 /**
+ * Whether a channel can be tried in a frame on this page. A frame loads the address as its own
+ * document, so the broadcaster's CORS policy no longer matters: a web-player page or a plain video
+ * file plays there, and so does an HLS playlist in a browser that decodes HLS itself (Safari, Chrome
+ * on Android). Two things a frame cannot get round: an http:// address on an https:// page (mixed
+ * content is blocked outright), and HLS in a browser that cannot play it natively – the frame would
+ * only offer the playlist as a download.
+ */
+function frameSupport(url: string): { ok: true } | { ok: false; reason: 'insecure' | 'noHls' } {
+  if (typeof location !== 'undefined' && location.protocol === 'https:' && /^http:/i.test(url)) return { ok: false, reason: 'insecure' };
+  if (isHls(url) && typeof document !== 'undefined' && !document.createElement('video').canPlayType('application/vnd.apple.mpegurl')) return { ok: false, reason: 'noHls' };
+  return { ok: true };
+}
+
+/**
  * Plays one channel, shares the screen, and records either of them.
  *
  * Most public streams are HLS, which no browser but Safari decodes on its own, so hls.js feeds the
  * segments through Media Source Extensions. That also makes the picture same-origin, which is what
  * lets the recorder capture it at all.
  */
-export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, className }: {
+export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed, onPlaying, className }: {
   channel: Channel | null;
+  /** Which way the switch went (-1 previous, +1 next, 0 picked from the list) – the picture slides in from there. */
+  direction?: number;
   /** Hands a finished recording to the host (the editor page) – hidden when not provided. */
   onSendToEditor?: (file: File) => void | Promise<void>;
   /** The stream was refused, unreachable or undecodable; never fired for the page's own CSP. */
@@ -37,6 +55,12 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const directionRef = useRef(direction); directionRef.current = direction;
+  // a new channel slides in and is introduced by a short "now playing" card
+  // keyed on the channel's identity: the object itself is rebuilt whenever preferences are written
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (channel) return switchChannel(videoRef.current, cardRef.current, directionRef.current); }, [channel?.key]);
   const hlsRef = useRef<Hls | null>(null);
   const shareRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<ReturnType<typeof startRecording> | null>(null);
@@ -46,9 +70,14 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
   const [sharing, setSharing] = useState(false);
   const [recordingMs, setRecordingMs] = useState<number | null>(null);
   const [result, setResult] = useState<Recording | null>(null);
+  /** Progress of the conversion to MP4, while one runs. */
+  const [converting, setConverting] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [attempt, setAttempt] = useState(0);
+  /** The channel is shown in a frame instead of the player (the third way out of a failed stream). */
+  const [framed, setFramed] = useState(false);
+  useEffect(() => { setFramed(false); }, [channel?.key]);
 
   // Kept in a ref so a caller that passes fresh closures cannot restart the stream: the channel
   // effect only registers listeners, which read the ref long after this has run.
@@ -80,7 +109,8 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
     };
 
     if (isHls(channel.url) && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, backBufferLength: 60, manifestLoadingMaxRetry: 2, fragLoadingMaxRetry: 3, levelLoadingMaxRetry: 2 });
+      const hls = new Hls({ enableWorker: true, backBufferLength: 300, // keeps five minutes of what was played, so a live channel can be rewound into it
+ manifestLoadingMaxRetry: 2, fragLoadingMaxRetry: 3, levelLoadingMaxRetry: 2 });
       hlsRef.current = hls;
       hls.on(Hls.Events.MANIFEST_PARSED, () => { void video.play().catch(() => {}); });
       hls.on(Hls.Events.ERROR, (_e, data) => {
@@ -193,13 +223,27 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
     recorderRef.current = null;
     setRecordingMs(null);
     if (!rec) return;
+    let done: Recording;
     try {
-      const done = await rec.stop();
-      setResult(done);
-      toast.success(t('rec.done', { size: formatBytes(done.blob.size) }));
+      done = await rec.stop();
     } catch (e) {
       toast.error(t('rec.failed', { e: String((e as Error)?.message ?? e) }));
+      return;
     }
+    // every recording is offered as .mp4; a TS or WebM one is converted here, in the browser
+    if (!isMp4(done)) {
+      setConverting(0);
+      try {
+        done = await toMp4(done, (r) => setConverting(r));
+      } catch (e) {
+        const ext = done.fileName.split('.').pop() ?? '';
+        toast.warning(t('rec.convertFailed', { ext, e: String((e as Error)?.message ?? e).split('\n')[0] }), { duration: 10000 });
+      } finally {
+        setConverting(null);
+      }
+    }
+    setResult(done);
+    toast.success(t('rec.done', { size: formatBytes(done.blob.size) }));
   }, [t]);
 
   // stop everything when the page goes away, so no capture keeps running in the background
@@ -226,16 +270,51 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
         />
         {status === 'idle' && !sharing && <p className="text-muted-foreground absolute text-sm" id="playerIdle">{t('player.idle')}</p>}
         {status === 'loading' && <p className="absolute text-sm text-white/80" id="playerLoading">{t('player.loading')}</p>}
-        {status === 'error' && (
+        {status === 'error' && !framed && (
           <div className="absolute max-w-md p-6 text-center" id="playerError">
             <p className="mb-1 font-semibold text-red-400">{t('player.error')}</p>
             <p className="mb-3 text-sm text-white/80">{t(`player.${errorKind}`)}</p>
             <div className="flex justify-center gap-2">
               <Button size="sm" variant="secondary" onClick={() => setAttempt((n) => n + 1)}><RotateCw /> {t('player.retry')}</Button>
               {channel && <Button size="sm" variant="outline" asChild><a href={channel.url} target="_blank" rel="noreferrer"><ExternalLink /> {t('player.open')}</a></Button>}
+              {channel && (() => {
+                const fs = frameSupport(channel.url);
+                return (
+                  <Button id="btnFrame" size="sm" variant="outline" disabled={!fs.ok} title={fs.ok ? t('frame.hint') : t('frame.no.' + fs.reason)} onClick={() => setFramed(true)}>
+                    <AppWindow /> {t('frame.try')}
+                  </Button>
+                );
+              })()}
+            </div>
+            {channel && !frameSupport(channel.url).ok && <p className="mt-2 text-[11px] text-white/50" id="frameUnavailable">{t('frame.no.' + (frameSupport(channel.url) as { reason: string }).reason)}</p>}
+          </div>
+        )}
+        {channel && !sharing && (
+          <div ref={cardRef} id="nowPlayingCard" aria-hidden className="pointer-events-none absolute top-4 left-4 flex max-w-[70%] items-center gap-3 rounded-lg border border-white/10 bg-black/70 px-3 py-2 text-white shadow-xl backdrop-blur-sm" style={{ visibility: 'hidden', opacity: 0 }}>
+            {channel.logo && <img data-anim src={channel.logo} alt="" className="size-9 shrink-0 rounded bg-white/10 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />}
+            <div className="min-w-0">
+              <div data-anim className="text-[10px] font-semibold tracking-widest text-red-400 uppercase">● {t('player.nowPlaying')}</div>
+              <div data-anim className="truncate text-base font-semibold">{channel.sortName}</div>
+              <div data-anim className="truncate text-xs text-white/70">{[channel.group, channel.countryName || channel.country, channel.quality].filter(Boolean).join(' · ')}</div>
             </div>
           </div>
         )}
+        {framed && channel && (
+          <div className="absolute inset-0 z-20 flex flex-col bg-black" id="playerFramed">
+            <div className="flex items-center gap-2 bg-black/80 px-3 py-1.5 text-[11px] text-white/80">
+              <AppWindow className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t('frame.on')}</span>
+              <Button id="btnFrameClose" size="xs" variant="secondary" onClick={() => setFramed(false)}>{t('frame.close')}</Button>
+            </div>
+            {/* sandboxed: the channel's page may run its player, but not navigate this page away or start downloads */}
+            <iframe
+              id="playerFrame" title={channel.sortName} src={channel.url} className="min-h-0 w-full flex-1 border-0 bg-black"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowFullScreen referrerPolicy="no-referrer"
+              sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"
+            />
+          </div>
+        )}
+        <TimeshiftBar videoRef={videoRef} hlsRef={hlsRef} enabled={status === 'playing' && !sharing} />
         {sharing && <Badge className="absolute top-3 left-3 bg-blue-600 text-white">{t('share.on')}</Badge>}
         {recordingMs !== null && (
           <Badge className="absolute top-3 right-3 gap-1.5 bg-red-600 text-white" id="recBadge">
@@ -266,19 +345,30 @@ export function StreamPlayer({ channel, onSendToEditor, onFailed, onPlaying, cla
         </Button>
       </div>
 
+      {converting !== null && (
+        <div className="flex items-center gap-2 border-t bg-sky-950/40 px-3 py-2 text-sm" id="recConverting">
+          <span className="size-3 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />
+          {t('rec.converting', { pct: converting > 0 ? Math.round(converting * 100) + '%' : '' })}
+        </div>
+      )}
       {result && (
         <div className="flex flex-wrap items-center gap-2 border-t bg-emerald-950/40 px-3 py-2 text-sm" id="recResult">
           <span className="mr-auto truncate">
             {result.fileName} · {formatBytes(result.blob.size)} · {formatTime(result.durationMs / 1000, { ms: false })}
             {result.lossless && <span className="text-emerald-300"> · {t('rec.original')}</span>}
           </span>
-          <Button size="xs" asChild><a href={result.url} download={result.fileName}>{t('rec.download')}</a></Button>
+          <Button size="xs" asChild><a id="recDownload" href={result.url} download={result.fileName}>{isMp4(result) ? t('rec.downloadMp4') : t('rec.download')}</a></Button>
+          {result.original && (
+            <Button size="xs" variant="outline" asChild>
+              <a id="recDownloadOriginal" href={result.original.url} download={result.original.fileName}>{t('rec.downloadOriginal', { ext: result.original.fileName.split('.').pop() ?? '' })}</a>
+            </Button>
+          )}
           {onSendToEditor && (
             <Button id="btnRecToEditor" size="xs" variant="secondary" onClick={() => void onSendToEditor(new File([result.blob], result.fileName, { type: result.blob.type }))}>
               {t('rec.toEditor')}
             </Button>
           )}
-          <Button size="xs" variant="ghost" onClick={() => { URL.revokeObjectURL(result.url); setResult(null); }}>{t('rec.dismiss')}</Button>
+          <Button size="xs" variant="ghost" onClick={() => { URL.revokeObjectURL(result.url); if (result.original) URL.revokeObjectURL(result.original.url); setResult(null); }}>{t('rec.dismiss')}</Button>
         </div>
       )}
       <span hidden id="playerStatus" data-status={status} data-sharing={sharing} data-recording={recordingMs !== null} className={cn()} />
