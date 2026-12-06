@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, Captions, Copy, FoldHorizontal, ListX, Music, Redo2, Scissors, Search, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowUpFromLine, BookmarkPlus, Captions, Copy, FoldHorizontal, ListX, Music, SquareArrowOutUpLeft, Redo2, Scissors, Search, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -11,6 +11,7 @@ import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 export interface TimelineActions {
   split: () => void; deleteSelected: () => void; duplicate: () => void; detachAudio: () => void; crossfade: () => void; addText: () => void; addMagnifier: () => void;
   rippleDelete: () => void; closeGap: () => void; addMarker: () => void; importCaptions: (file: File) => unknown;
+  lift: () => void; extract: () => void;
   addTrack: (kind: 'video' | 'audio') => void; onDropMedia: (mediaId: string, trackId: string, time: number) => void; onDropFiles: (files: File[], trackId: string, time: number) => void;
   revealMedia: (mediaId: string) => void;
   /** The marker between two touching clips was clicked. */
@@ -21,7 +22,7 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
   const { store, player, ui } = useEditor();
   const ccRef = useRef<HTMLInputElement>(null);
   const { t } = useI18n();
-  useStoreEvents(['selection', 'history', 'change']);
+  useStoreEvents(['selection', 'history', 'change', 'marks']);
   const refs = { body: useRef<HTMLDivElement>(null), rulerWrap: useRef<HTMLDivElement>(null), ruler: useRef<HTMLCanvasElement>(null), headers: useRef<HTMLDivElement>(null), lanes: useRef<HTMLDivElement>(null), lanesInner: useRef<HTMLDivElement>(null), playhead: useRef<HTMLDivElement>(null) };
   const [zoom, setZoom] = useState(35);
   const [snap, setSnap] = useState(true);
@@ -56,6 +57,7 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
 
   const n = store.selection.clipIds.size;
   const single = n === 1 ? store.selectedClips()[0] : null;
+  const hasRange = store.programMarks.in != null && store.programMarks.out != null;
   const menu = menuClip ? store.getClip(menuClip) : null;
 
   return (
@@ -70,6 +72,12 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
           <Button id="btnDelete" variant="outline" size="xs" disabled={n === 0} title={t('edit.deleteHint')} onClick={actions.deleteSelected}><Trash2 /> <span className="max-[900px]:hidden">{t('edit.delete')}</span></Button>
           <Button id="btnRippleDelete" variant="outline" size="xs" disabled={n === 0} title={t('edit.rippleDeleteHint')} onClick={actions.rippleDelete}><ListX /> <span className="max-[1800px]:hidden">{t('edit.rippleDelete')}</span></Button>
           <Button id="btnCloseGap" variant="outline" size="xs" title={t('edit.closeGapHint')} onClick={actions.closeGap}><FoldHorizontal /> <span className="max-[1800px]:hidden">{t('edit.closeGap')}</span></Button>
+          {hasRange && (
+            <>
+              <Button id="btnLift" variant="outline" size="xs" title={t('tp.liftHint')} onClick={actions.lift}><ArrowUpFromLine /> <span className="max-[1800px]:hidden">{t('tp.lift')}</span></Button>
+              <Button id="btnExtract" variant="outline" size="xs" title={t('tp.extractHint')} onClick={actions.extract}><SquareArrowOutUpLeft /> <span className="max-[1800px]:hidden">{t('tp.extract')}</span></Button>
+            </>
+          )}
           <Button id="btnDuplicate" variant="outline" size="xs" disabled={n === 0} onClick={actions.duplicate}><Copy /> <span className="max-[900px]:hidden">{t('edit.duplicate')}</span></Button>
           <Button id="btnDetachAudio" variant="outline" size="xs" disabled={!single || single.kind !== 'media'} title={t('edit.detachAudioHint')} onClick={actions.detachAudio}><Music /> <span className="max-[900px]:hidden">{t('edit.detachAudio')}</span></Button>
         </div>

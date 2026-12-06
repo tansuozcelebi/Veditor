@@ -11,6 +11,7 @@ import { cuesFromClips, downloadText, formatCaptions } from '../engine/captions'
 import { CURVE_PRESETS, GRADE_PRESETS } from '../engine/grade';
 import { AUDIO_FX_PRESETS } from '../engine/audiofx';
 import { CurveEditor } from './CurveEditor';
+import { autosaveEnabled, clearSession } from '../engine/autosave';
 import { customFonts, ensureFont, onFontsChange, registerFontFile } from '../engine/fonts';
 import type { AudioFx, BlendMode, Clip, Curves, Grade, Marker, KeyframeEase, MagnifierShape, Track, TransitionType } from '../engine/types';
 import { KEYFRAME_EASES, MOTION_PRESETS, animatedAt, keyedPatch, keyframeIndexAt, presetKeyframes, removeKeyframe, setKeyframe, toggleAnimation, type MotionPreset } from '../engine/keyframes';
@@ -505,7 +506,7 @@ function ProjectInspector({ onChange }: { onChange: () => void }) {
   const p = store.project;
   const commit = (patch: Partial<typeof p>) => { store.pushHistory(); Object.assign(p, patch); store.changed('project'); onChange(); };
   const matched = RESOLUTIONS.find((r) => r.w === p.width && r.h === p.height);
-  const rows: [string, string][] = [['Space', 'sc.play'], ['S', 'sc.split'], ['T', 'sc.text'], ['Delete', 'sc.delete'], ['Shift+Delete', 'sc.rippleDelete'], ['Q / W', 'sc.rippleTrim'], ['Ctrl+K', 'sc.addEdit'], ['M', 'sc.marker'], ['Shift+M', 'sc.nextMarker'], ['Ctrl+Z', 'sc.undo'], ['Ctrl+Y', 'sc.redo'], ['Ctrl+D', 'sc.dup'], ['← / →', 'sc.frame'], ['Home / End', 'sc.home'], ['Ctrl+Scroll', 'sc.zoom']];
+  const rows: [string, string][] = [['I / O', 'sc.inOut'], [', / .', 'sc.insertOverwrite'], ["; / '", 'sc.liftExtract'], ['Alt+X', 'sc.clearMarks'], ['Space', 'sc.play'], ['S', 'sc.split'], ['T', 'sc.text'], ['Delete', 'sc.delete'], ['Shift+Delete', 'sc.rippleDelete'], ['Q / W', 'sc.rippleTrim'], ['Ctrl+K', 'sc.addEdit'], ['M', 'sc.marker'], ['Shift+M', 'sc.nextMarker'], ['Ctrl+Z', 'sc.undo'], ['Ctrl+Y', 'sc.redo'], ['Ctrl+D', 'sc.dup'], ['← / →', 'sc.frame'], ['Home / End', 'sc.home'], ['Ctrl+Scroll', 'sc.zoom']];
   return (
     <>
       <p className="text-muted-foreground text-xs">{t('inspector.noSelection')}</p>
@@ -524,11 +525,29 @@ function ProjectInspector({ onChange }: { onChange: () => void }) {
       </Field>
       <Field label={t('inspector.background')}><Input type="color" className="h-8 w-full p-1" value={p.background} onChange={(e) => commit({ background: e.target.value })} /></Field>
       <MarkerList />
+      <AutosaveSettings />
       <SectionTitle>{t('inspector.shortcuts')}</SectionTitle>
       <div className="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 text-xs">
         {rows.map(([k, l]) => (<div key={k} className={cn('contents')}><kbd className="bg-muted rounded border px-1 font-mono text-[11px]">{k}</kbd><span>{t(l)}</span></div>))}
       </div>
     </>
+  );
+}
+
+/** Auto-save on / off, and a way to forget what this browser keeps. */
+function AutosaveSettings() {
+  const { autosave } = useEditor();
+  const { t } = useI18n();
+  const [on, setOn] = useState(autosaveEnabled());
+  return (
+    <div id="autosaveSettings" className="flex flex-col gap-1.5">
+      <SectionTitle>{t('autosave.title')}</SectionTitle>
+      <div className="flex flex-wrap gap-1.5">
+        <Toggle id="btnAutosaveToggle" on={on} onClick={() => { autosave.setEnabled(!on); setOn(!on); }}>{on ? t('grade.on') : t('grade.off')}</Toggle>
+        <Button id="btnAutosaveClear" size="xs" variant="outline" onClick={() => { void clearSession().then(() => toast.success(t('autosave.cleared'))); }}>🗑 {t('autosave.clear')}</Button>
+      </div>
+      <p className="text-muted-foreground text-xs leading-relaxed">{t('autosave.hint')}</p>
+    </div>
   );
 }
 

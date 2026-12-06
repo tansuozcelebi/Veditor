@@ -5,7 +5,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 import type { Lang } from '../engine/i18n';
 
-export function TopBar({ onExport, onSave, onOpen, layout, embedded }: { onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean }) {
+export function TopBar({ onExport, onSave, onOpen, layout, embedded, status }: { onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode }) {
   const { store } = useEditor();
   const { t, lang, setLang } = useI18n();
   useStoreEvents(['change']);
@@ -24,6 +24,7 @@ export function TopBar({ onExport, onSave, onOpen, layout, embedded }: { onExpor
         onChange={(e) => { store.project.name = e.target.value; store.dirty = true; store.changed('project-name'); }}
         spellCheck={false}
       />
+      {status}
       <div className="ml-auto flex shrink-0 items-center gap-2 max-[900px]:gap-0.5">
         <Button id="btnOpenProject" variant="ghost" size="sm" onClick={onOpen}><FolderOpen /> <span className="max-[900px]:hidden">{t('project.open')}</span></Button>
         <Button id="btnSaveProject" variant="ghost" size="sm" onClick={onSave}><Save /> <span className="max-[900px]:hidden">{t('project.save')}</span></Button>

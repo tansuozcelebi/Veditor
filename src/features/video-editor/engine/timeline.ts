@@ -43,6 +43,7 @@ export class Timeline {
     this._unsub.push(
       store.on('change', () => this.render()),
       store.on('selection', () => { this._applySelection(); this._drawRuler(); }),
+      store.on('marks', () => { this._drawRuler(); this._drawRange(); }),
       store.on('media', () => this._refreshClipContents()),
       player.on('time', (tm: number) => this._positionPlayhead(tm, true)),
     );
@@ -134,6 +135,7 @@ export class Timeline {
     for (const [id, el] of this.clipEls) if (!seenC.has(id)) { el.remove(); this.clipEls.delete(id); }
     this._applySelection();
     this._drawRuler();
+    this._drawRange();
     this._positionPlayhead(this.player.currentTime, false);
   }
 
@@ -343,6 +345,16 @@ export class Timeline {
     // project end marker
     const end = this.store.projectDuration();
     if (end > 0) { const x = Math.round(this.timeToX(end)) + 0.5; g.strokeStyle = 'rgba(255,255,255,.5)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+    // the In–Out range: a band along the ruler with brackets at its ends
+    const pm = this.store.programMarks;
+    if (pm.in != null || pm.out != null) {
+      const xa = pm.in != null ? this.timeToX(pm.in) : 0, xb = pm.out != null ? this.timeToX(pm.out) : this.timeToX(Math.max(pm.in ?? 0, end));
+      g.fillStyle = 'rgba(56,189,248,.28)'; g.fillRect(xa, 0, Math.max(1, xb - xa), h);
+      g.strokeStyle = '#38bdf8'; g.lineWidth = 2;
+      if (pm.in != null) { g.beginPath(); g.moveTo(xa + 4, 1); g.lineTo(xa + 1, 1); g.lineTo(xa + 1, h - 1); g.lineTo(xa + 4, h - 1); g.stroke(); }
+      if (pm.out != null) { g.beginPath(); g.moveTo(xb - 4, 1); g.lineTo(xb - 1, 1); g.lineTo(xb - 1, h - 1); g.lineTo(xb - 4, h - 1); g.stroke(); }
+      g.lineWidth = 1;
+    }
     // markers: a coloured flag, a bar for a ranged one, the name beside it when there is room
     const sel = this.store.selection.markerId;
     const ms = this.store.sortedMarkers();
@@ -364,6 +376,19 @@ export class Timeline {
         g.fillStyle = 'rgba(255,255,255,.9)'; g.fillText(label, x + 8, h - 15);
       }
     });
+  }
+  /** The timeline's In–Out range, shaded over the tracks. */
+  _drawRange() {
+    const { in: a, out: b } = this.store.programMarks;
+    let el = this.els.lanesInner.querySelector(':scope > .tl-range') as HTMLElement | null;
+    if (a == null && b == null) { if (el) el.hidden = true; return; }
+    if (!el) { el = document.createElement('div'); el.className = 'tl-range'; el.id = 'tlRange'; this.els.lanesInner.appendChild(el); }
+    el.hidden = false;
+    const from = a ?? 0, to = b ?? Math.max(from, this.store.projectDuration());
+    el.style.left = this.timeToX(from) + 'px';
+    el.style.width = Math.max(2, this.timeToX(to - from)) + 'px';
+    el.classList.toggle('open-start', a == null);
+    el.classList.toggle('open-end', b == null);
   }
   /** The marker drawn under a ruler x position (content pixels), if any. */
   markerAtX(x: number) {
