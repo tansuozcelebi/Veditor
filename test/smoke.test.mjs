@@ -17,8 +17,28 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 // Serves the production build (dist/) with an SPA fallback, so the React router route /video-editor resolves.
 const dist = join(root, 'dist');
 if (!existsSync(join(dist, 'index.html'))) { console.error('dist/index.html not found – run `npm run build` first'); process.exit(1); }
+// A live HLS channel for the timeshift checks: the fixture's segments are published one by one, as
+// a broadcaster would, and the playlist never ends (no ENDLIST) – so the player treats it as live.
+const SEGS = [1.666667, 0.833333, 0.833333, 0.833333, 0.833333, 1.0];
+let liveStartedAt = 0;
+function livePlaylist() {
+  if (!liveStartedAt) liveStartedAt = Date.now();
+  const n = Math.min(SEGS.length, 2 + Math.floor((Date.now() - liveStartedAt) / 900));
+  return ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:2', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-MAP:URI="init.mp4"',
+    ...SEGS.slice(0, n).flatMap((d, i) => [`#EXTINF:${d.toFixed(6)},`, `seg${String(i).padStart(3, '0')}.m4s`]), ''].join('\n');
+}
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p === '/iptv/hls/live.m3u8') { res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' }); res.end(livePlaylist()); return; }
+  if (p === '/iptv/dvr.m3u') {
+    res.writeHead(200, { 'Content-Type': 'application/x-mpegurl' });
+    res.end('#EXTM3U\n#EXTINF:-1 tvg-id="Dvr1.tr@HD" group-title="Test",Canli DVR\n/iptv/hls/live.m3u8\n'
+      + '#EXTINF:-1 tvg-id="Web1.tr" group-title="Test",Web Oynatici\n/iptv/webplayer.html\n'
+      + '#EXTINF:-1 tvg-id="Kapali1.tr" group-title="Test",Kapali HLS\nhttps://stream.invalid/live/index.m3u8\n');
+    return;
+  }
+  // a channel whose address is a web-player page rather than a stream: only a frame can show it
+  if (p === '/iptv/webplayer.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<!doctype html><body style="margin:0;background:#000"><video id="v" src="/media/clipA.webm" autoplay muted playsinline style="width:100%"></video></body>'); return; }
   // a stand-in for iptv-org: the playlist and its metadata, plus the fixture clips they point at
   let f = p.startsWith('/iptv/') ? join(fixtures, p.slice(1))
     : p.startsWith('/media/') ? join(fixtures, p.slice('/media/'.length))
@@ -288,6 +308,485 @@ try {
   check('fade transition ramps alpha 0→1 over its duration', approx(trans.fx0, 0.1, 0.02) && approx(trans.fx1, 0.9, 0.02) && trans.fxN === 1, `alpha=${trans.fx0},${trans.fx1},${trans.fxN}`);
   check('fading-in clip blends over the layer below', trans.early[2] > trans.late[2] + 40 && trans.late[1] > trans.early[1] + 40, `early=${trans.early.slice(0, 3)} late=${trans.late.slice(0, 3)}`);
 
+  // ---- every transition renders, and the two-clip ones move the predecessor too ----
+  const allTrans = await page.evaluate(async ({ v1 }) => {
+    const { store, player } = window.veditor;
+    const parts = store.clipsOnTrack(v1).filter((c) => c.kind !== 'text');
+    const a2 = parts[1];
+    const keep = { ...a2.transIn };
+    const types = ['fade', 'fade-black', 'fade-white', 'slide-left', 'slide-right', 'slide-up', 'slide-down', 'push-left', 'push-right', 'push-up', 'push-down', 'reveal-left', 'reveal-right', 'wipe-left', 'wipe-right', 'wipe-up', 'wipe-down', 'barn-h', 'barn-v', 'iris', 'diamond', 'clock', 'blinds-h', 'blinds-v', 'zoom', 'zoom-out', 'cross-zoom', 'spin', 'flip', 'blur', 'pixelate'];
+    const failed = [];
+    for (const type of types) {
+      store.updateClip(a2.id, { transIn: { type, duration: 1 } }, { silent: true });
+      try { player.render(a2.start + 0.5); } catch (e) { failed.push(type + ': ' + e.message); }
+    }
+    store.updateClip(a2.id, { transIn: { type: 'push-left', duration: 1 } }, { silent: true });
+    const out = player._outgoingFx(a2, a2.start + 0.5), inc = player._transitionFx(a2, a2.start + 0.5);
+    store.updateClip(a2.id, { transIn: { type: 'fade-black', duration: 1 } }, { silent: true });
+    const dipOut = player._outgoingFx(a2, a2.start + 0.25), dipIn = player._transitionFx(a2, a2.start + 0.25);
+    store.updateClip(a2.id, { transIn: keep });
+    const picker = !!document.querySelector('#transInType optgroup');
+    return { failed, out: out.dx, inc: inc.dx, dipOut: dipOut.overlay?.alpha, dipIn: dipIn.alpha, n: types.length, picker };
+  }, placed);
+  check('all 31 transitions render; push moves both clips, dip goes through black',
+    allTrans.failed.length === 0 && approx(allTrans.out, -0.5) && approx(allTrans.inc, 0.5) && approx(allTrans.dipOut, 0.5) && allTrans.dipIn === 0,
+    JSON.stringify(allTrans));
+
+  // ---- text: font, shadow, reflection; layer opacity; moving / resizing on the preview ----
+  const textFx = await page.evaluate(async () => {
+    const { store, player, addTextClip } = window.veditor;
+    const free = store.projectDuration() + 1;
+    player.pause();
+    const c = addTextClip(free, 'REFLECT');
+    store.updateClip(c.id, { color: '#ffffff', fontSize: 14, y: -20, shadow: false, reflection: false, transIn: { type: 'none', duration: 0.4 }, transOut: { type: 'none', duration: 0.4 } });
+    const W = player.canvas.width, H = player.canvas.height, g = player.canvas.getContext('2d');
+    const bright = () => { player.render(free + 1); const d = g.getImageData(0, Math.round(H * 0.42), W, Math.round(H * 0.15)).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; return s; };
+    const without = bright();
+    store.updateClip(c.id, { reflection: true, reflectionOpacity: 0.8, reflectionLength: 100 });
+    const withRefl = bright();
+    const b = player.clipBounds(c);
+    store.updateClip(c.id, { reflection: false, shadow: true, shadowColor: '#ff0000', shadowOpacity: 1, shadowBlur: 0, shadowX: 10, shadowY: 10 });
+    player.render(free + 1);
+    // a red copy of the glyphs, offset down-right of the white ones
+    const d = g.getImageData(Math.round(b.x), Math.round(b.y), Math.round(b.w), Math.round(b.h)).data;
+    let red = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 60 && d[i + 2] < 60) red++;
+    const trackOk = (() => { store.updateTrack(c.trackId, { opacity: 0.5 }); player.render(free + 1); const p = g.getImageData(0, 0, W, H).data; let m = 0; for (let i = 0; i < p.length; i += 4) m = Math.max(m, p[i + 1]); store.updateTrack(c.trackId, { opacity: 1 }); return m; })();
+    store.selectClips([c.id]);
+    player.seek(free + 1);
+    return { id: c.id, without, withRefl, red, trackMax: trackOk, bounds: !!b && b.w > 50 };
+  });
+  await page.waitForSelector('#transformBox', { timeout: 5000 });
+  const tb = await page.locator('#transformBox').boundingBox();
+  await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2); await page.mouse.down();
+  await page.mouse.move(tb.x + tb.width / 2 + 60, tb.y + tb.height / 2 + 30, { steps: 4 }); await page.mouse.up();
+  const corner = await page.locator('#transformBox [data-corner=se]').boundingBox();
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2); await page.mouse.down();
+  await page.mouse.move(corner.x + 50, corner.y + 30, { steps: 4 }); await page.mouse.up();
+  const moved = await page.evaluate((id) => { const c = window.veditor.store.getClip(id); const r = { x: c.x, y: c.y, scale: c.scale, preview: !!document.querySelector('[data-testid=font-preview]'), fonts: document.querySelectorAll('#textFont option').length }; window.veditor.store.removeClips([id]); return r; }, textFx.id);
+  check('text reflection paints a mirror image below the text', textFx.withRefl > textFx.without * 1.05, JSON.stringify(textFx));
+  check('text shadow uses its own colour and offset', textFx.red > 50, `red px=${textFx.red}`);
+  check('layer opacity dims the whole track', textFx.trackMax > 90 && textFx.trackMax < 170, `max=${textFx.trackMax}`);
+  check('the selected layer can be moved and resized on the preview', moved.x > 1 && moved.y > -20 && moved.scale > 1.05 && moved.preview && moved.fonts > 40, JSON.stringify(moved));
+
+  // ---- crop, rotate, mirror, effects, keyframes and the magnifier layer ----
+  // a test card: red left half, blue right half, a small white square in the middle
+  const card = await page.evaluate(async () => {
+    const { store, player, importFiles } = window.veditor;
+    player.pause();
+    const cv = document.createElement('canvas'); cv.width = 400; cv.height = 200;
+    const cg = cv.getContext('2d');
+    cg.fillStyle = '#ff0000'; cg.fillRect(0, 0, 200, 200); cg.fillStyle = '#0000ff'; cg.fillRect(200, 0, 200, 200); cg.fillStyle = '#ffffff'; cg.fillRect(195, 95, 10, 10);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    const [m] = await importFiles([new File([blob], 'testcard.png', { type: 'image/png' })]);
+    await new Promise((r) => { const img = store.media.get(m.id).image; if (!img || img.complete) r(); else img.onload = r; });
+    const free = store.projectDuration() + 1;
+    const top = store.addTrack('video');
+    store.project.tracks.splice(store.project.tracks.indexOf(top), 1); store.project.tracks.unshift(top); store.changed('test');
+    const c = store.addClip({ trackId: top.id, mediaId: m.id, name: 'testcard', start: free, duration: 4 });
+    player._syncNodes();
+    const at = free + 1, g = player.canvas.getContext('2d');
+    const px = (x, y) => { player.render(at); return [...g.getImageData(x, y, 1, 1).data.slice(0, 3)]; };
+    const isRed = (p) => p[0] > 200 && p[1] < 60 && p[2] < 60, isBlue = (p) => p[2] > 200 && p[0] < 60 && p[1] < 60, isDark = (p) => p[0] < 40 && p[1] < 40 && p[2] < 40, isWhite = (p) => p.every((v) => v > 200);
+    const out = {};
+    out.plain = isRed(px(500, 540)) && isBlue(px(1400, 540));
+    store.updateClip(c.id, { cropR: 50 }, { silent: true });
+    out.cropped = isRed(px(500, 540)) && isDark(px(1400, 540));
+    const fit = player.fitCropPatch(store.getClip(c.id));
+    store.updateClip(c.id, fit, { silent: true });
+    out.fit = fit; out.fitFills = isRed(px(1400, 540)) && isRed(px(960, 200)) && isDark(px(1800, 540));
+    store.updateClip(c.id, { cropR: 0, scale: 1, x: 0, y: 0, rotation: 180 }, { silent: true });
+    out.rotated = isBlue(px(500, 540)) && isRed(px(1400, 540));
+    store.updateClip(c.id, { rotation: 0, flipH: true }, { silent: true });
+    out.flipped = isBlue(px(500, 540));
+    store.updateClip(c.id, { flipH: false, grayscale: 100 }, { silent: true });
+    const grey = px(500, 540); out.grey = Math.abs(grey[0] - grey[1]) < 12 && Math.abs(grey[1] - grey[2]) < 12 && grey[0] > 20;
+    store.updateClip(c.id, { grayscale: 0, blendMode: 'multiply' }, { silent: true });
+    out.blend = isRed(px(500, 540)) === false; // red multiplied with the black background goes dark
+    store.updateClip(c.id, { blendMode: 'normal' }, { silent: true });
+    // a magnifier over the middle enlarges the white square
+    const before = px(1040, 540);
+    const magTrack = store.addTrack('video');
+    store.project.tracks.splice(store.project.tracks.indexOf(magTrack), 1); store.project.tracks.unshift(magTrack);
+    const mag = store.addClip({ kind: 'magnifier', trackId: magTrack.id, name: 'lens', start: free, duration: 4, magZoom: 4, magSize: 20 });
+    out.magnified = isBlue(before) && isWhite(px(1040, 540)) && isBlue(px(1400, 540));
+    out.magKind = mag.kind;
+    store.removeClips([mag.id]);
+    store.removeTrack(magTrack.id);
+    store.selectClips([c.id]);
+    player.seek(at);
+    return { id: c.id, mediaId: m.id, at, ...out };
+  });
+  check('crop keeps only part of the picture, and "fit crop" blows it up to fill the frame', card.plain && card.cropped && card.fitFills, JSON.stringify(card));
+  check('a layer can be rotated, mirrored, colour-graded and blended', card.rotated && card.flipped && card.grey && card.blend, JSON.stringify(card));
+  check('the magnifier layer enlarges what is below it', card.magnified && card.magKind === 'magnifier', JSON.stringify(card));
+
+  // on the preview: crop mode cuts from an edge, the round handle rotates
+  await page.waitForSelector('#transformBox #rotateHandle', { timeout: 5000 });
+  await page.click('#btnCanvasCrop');
+  await page.waitForSelector('#transformBox[data-crop=on] [data-edge=e]', { timeout: 3000 });
+  const edge = await page.locator('#transformBox [data-edge=e]').boundingBox();
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2); await page.mouse.down();
+  await page.mouse.move(edge.x - 80, edge.y + edge.height / 2, { steps: 5 }); await page.mouse.up();
+  const cropUi = await page.evaluate((id) => ({ cropR: window.veditor.store.getClip(id).cropR, full: !!document.querySelector('[data-testid=crop-full]') }), card.id);
+  await page.click('#btnCanvasCrop');
+  await page.waitForSelector('#transformBox[data-crop=off] #rotateHandle', { timeout: 3000 });
+  const tbox = await page.locator('#transformBox').boundingBox();
+  const rh = await page.locator('#rotateHandle').boundingBox();
+  const ccx = tbox.x + tbox.width / 2, ccy = tbox.y + tbox.height / 2;
+  await page.mouse.move(rh.x + rh.width / 2, rh.y + rh.height / 2); await page.mouse.down();
+  // a quarter turn clockwise: from above the centre to its right
+  const rad = Math.hypot(rh.x + rh.width / 2 - ccx, rh.y + rh.height / 2 - ccy);
+  for (const a of [20, 45, 70, 90]) await page.mouse.move(ccx + rad * Math.sin(a * Math.PI / 180), ccy - rad * Math.cos(a * Math.PI / 180));
+  await page.mouse.up();
+  const rotUi = await page.evaluate((id) => window.veditor.store.getClip(id).rotation, card.id);
+  check('on the preview, crop mode cuts from an edge and the round handle rotates the layer', cropUi.cropR > 5 && cropUi.full && Math.abs(rotUi - 90) < 1.5, JSON.stringify({ ...cropUi, rotation: rotUi }));
+
+  // keyframes: animating, auto-key from an edit at another time, interpolation and the timeline diamonds
+  await page.click('#btnAnimate');
+  const anim = await page.evaluate(async (id) => {
+    const { store, player } = window.veditor;
+    const c = store.getClip(id);
+    const k1 = c.keyframes.length;
+    player.seek(c.start + 3);
+    await new Promise((r) => setTimeout(r, 300));
+    return { k1, sections: ['cropSection', 'effectsSection', 'keyframeSection'].every((s) => document.getElementById(s)) };
+  }, card.id);
+  await page.click('#btnRotLeft');
+  const anim2 = await page.evaluate((id) => {
+    const { store, player } = window.veditor;
+    const c = store.getClip(id);
+    const mid = player.clipFrame(c, c.start + 2);
+    return { n: c.keyframes.length, rotK: c.keyframes.map((k) => k.rotation), plainRotation: c.rotation, mid: mid.rotation, diamonds: document.querySelectorAll(`.clip[data-id="${id}"] .clip-kfs .kf`).length || document.querySelectorAll('.clip-kfs .kf').length, count: document.getElementById('kfCount')?.textContent };
+  }, card.id);
+  check('keyframes: an edit at another time adds a keyframe and the frames between are interpolated',
+    anim.k1 === 1 && anim.sections && anim2.n === 2 && Math.abs(anim2.rotK[1]) < 1 && Math.abs(anim2.rotK[0] - 90) < 1.5 && anim2.mid > 5 && anim2.mid < 85 && anim2.diamonds >= 2,
+    JSON.stringify({ ...anim, ...anim2 }));
+
+  // the magnifier from the timeline toolbar opens its own settings
+  await page.click('#btnAddMagnifier');
+  await page.waitForSelector('#magnifierSection', { timeout: 3000 });
+  const magUi = await page.evaluate(() => { const { store } = window.veditor; const c = store.selectedClips()[0]; const label = document.querySelector('.clip.magnifier .clip-label')?.textContent || ''; store.removeClips([c.id]); return { kind: c.kind, label }; });
+  check('the toolbar adds a magnifier layer with its own settings', magUi.kind === 'magnifier' && magUi.label.includes('🔍'), JSON.stringify(magUi));
+  await page.evaluate(({ id, mediaId }) => { const { store } = window.veditor; const tr = store.getClip(id).trackId; store.removeMedia(mediaId); store.removeTrack(tr); store.clearSelection(); }, card);
+
+  // ---- after FilmCraft: colour grading, scopes, loudness, markers, ripple edits, captions ----
+  const graded = await page.evaluate(async () => {
+    const { store, player, importFiles } = window.veditor;
+    player.pause();
+    const cv = document.createElement('canvas'); cv.width = 320; cv.height = 180;
+    const cg = cv.getContext('2d'); cg.fillStyle = '#808080'; cg.fillRect(0, 0, 320, 180); cg.fillStyle = '#c03030'; cg.fillRect(0, 0, 80, 180);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    const [m] = await importFiles([new File([blob], 'greycard.png', { type: 'image/png' })]);
+    await new Promise((r) => { const img = store.media.get(m.id).image; if (!img || img.complete) r(); else img.onload = r; });
+    const free = store.projectDuration() + 1;
+    const top = store.addTrack('video');
+    store.project.tracks.splice(store.project.tracks.indexOf(top), 1); store.project.tracks.unshift(top);
+    const c = store.addClip({ trackId: top.id, mediaId: m.id, name: 'greycard', start: free, duration: 3 });
+    player._syncNodes();
+    const at = free + 1, g = player.canvas.getContext('2d');
+    const px = (x, y) => { player.render(at); return [...g.getImageData(x, y, 1, 1).data.slice(0, 3)]; };
+    const grade = (p) => store.updateClip(c.id, { grade: { ...store.getClip(c.id).grade, ...p } }, { silent: true });
+    const out = { neutral: px(1200, 540), red: px(200, 540) };
+    grade({ temperature: 60 }); out.warm = px(1200, 540);
+    grade({ temperature: 0, exposure: 1 }); out.bright = px(1200, 540);
+    grade({ exposure: 0, saturation: 0 }); out.mono = px(200, 540);
+    grade({ saturation: 100, vignetteAmount: -4, vignetteMidpoint: 30 }); out.centre = px(960, 540); out.corner = px(1880, 1040);
+    out.gpu = !!document.createElement('canvas').getContext('webgl2');
+    store.removeClips([c.id]); store.removeTrack(top.id); store.removeMedia(m.id);
+    return out;
+  });
+  const gr = graded;
+  check('the colour grade warms, brightens, desaturates and vignettes the picture (GPU)',
+    gr.gpu && Math.abs(gr.neutral[0] - gr.neutral[2]) < 4 && gr.warm[0] > gr.warm[2] + 15 && gr.bright[0] > gr.neutral[0] + 30
+      && Math.abs(gr.mono[0] - gr.mono[1]) < 6 && Math.abs(gr.mono[1] - gr.mono[2]) < 6 && gr.corner[0] < gr.centre[0] - 25,
+    JSON.stringify(gr));
+
+  // loudness of a known tone: 1 kHz at −20 dBFS peak reads about −23 LUFS (BS.1770's 1 kHz reference)
+  const loud = await page.evaluate(async () => {
+    const { player } = window.veditor;
+    const ctx = player.ensureAudio(); await ctx.resume();
+    const osc = ctx.createOscillator(); osc.frequency.value = 1000;
+    const amp = ctx.createGain(); amp.gain.value = 0.1;
+    const merge = ctx.createChannelMerger(2);
+    osc.connect(amp); amp.connect(merge, 0, 0); amp.connect(merge, 0, 1);
+    const tap = ctx.createGain(); merge.connect(tap);
+    const { LoudnessMeter } = { LoudnessMeter: player.meter.constructor };
+    const meter = new LoudnessMeter(ctx, tap);
+    osc.start();
+    await new Promise((r) => setTimeout(r, 900));
+    let rd = null;
+    for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 100)); rd = meter.sample(); }
+    osc.stop(); tap.disconnect();
+    return { m: rd.momentary, peak: rd.peak, running: ctx.state };
+  });
+  // stereo tone at −23 LUFS per channel sums to about −20 LUFS
+  check('the loudness meter reads a −20 dBFS stereo 1 kHz tone at about −20 LUFS, peak −20 dBFS',
+    Math.abs(loud.m - -20) < 1.2 && Math.abs(loud.peak[0] - -20) < 1 && Math.abs(loud.peak[1] - -20) < 1, JSON.stringify(loud));
+
+  // the scopes panel draws the composed frame
+  await page.locator('.dv-tab', { hasText: 'Scope' }).first().click();
+  await page.waitForSelector('#scopeCanvas', { timeout: 5000 });
+  await page.waitForTimeout(500);
+  const scopeLit = async () => page.evaluate(() => { const c = document.getElementById('scopeCanvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 16) if (d[i] + d[i + 1] + d[i + 2] > 120) n++; return { n, mode: c.dataset.mode }; });
+  const wave = await scopeLit();
+  await page.selectOption('#scopeMode', 'vectorscope');
+  await page.waitForTimeout(500);
+  const vec = await scopeLit();
+  await page.selectOption('#scopeMode', 'waveform');
+  check('the scopes panel shows a waveform and a vectorscope of the frame, with loudness meters', wave.n > 50 && vec.mode === 'vectorscope' && vec.n > 20 && !!(await page.$('#loudnessMeter #loudI')), JSON.stringify({ wave, vec }));
+  await page.locator('.dv-tab', { hasText: 'Medya' }).first().click().catch(() => {});
+
+  // markers from the keyboard, on the ruler, in the inspector and as CSV
+  await page.evaluate(() => { const { player, store } = window.veditor; player.pause(); store.clearSelection(); player.seek(1.25); document.activeElement?.blur?.(); });
+  await page.keyboard.press('m');
+  await page.evaluate(() => window.veditor.player.seek(3));
+  await page.keyboard.press('m');
+  await page.evaluate(() => window.veditor.player.seek(0));
+  await page.keyboard.press('Shift+m');
+  const mk = await page.evaluate(() => { const { store, player } = window.veditor; return { n: store.project.markers.length, t: player.currentTime, sel: store.selection.markerId === store.sortedMarkers()[0]?.id, inspector: !!document.getElementById('markerInspector'), csv: store.markersCsv() }; });
+  await page.fill('#markerName', 'Açılış, "ilk" sahne');
+  await page.keyboard.press('Enter');
+  const csv = await page.evaluate(() => window.veditor.store.markersCsv());
+  check('markers: M adds one at the playhead, Shift+M steps to the next, the inspector renames, CSV lists them',
+    mk.n === 2 && Math.abs(mk.t - 1.25) < 0.01 && mk.sel && mk.inspector && /^Name,In,Out/.test(mk.csv) && csv.includes('"Açılış, ""ilk"" sahne"') && csv.split('\r\n').filter(Boolean).length === 3,
+    JSON.stringify({ ...mk, csv }));
+  await page.evaluate(() => { const { store } = window.veditor; for (const m of [...store.project.markers]) store.removeMarker(m.id); store.clearSelection(); });
+
+  // ripple delete, close gap, ripple trim (Q / W)
+  const ripple = await page.evaluate(() => {
+    const { store, player } = window.veditor;
+    const base = store.projectDuration() + 5;
+    const tr = store.addTrack('video');
+    const mk = (s, d) => store.addClip({ kind: 'text', text: 'R' + s, trackId: tr.id, start: base + s, duration: d });
+    const a = mk(0, 2), b = mk(2, 2), c = mk(4, 2), e = mk(8, 2);
+    store.rippleDelete([b.id]);
+    const afterRipple = { c: store.getClip(c.id).start - base, e: store.getClip(e.id).start - base, a: store.getClip(a.id).start - base };
+    const closed = store.closeGap([tr.id], base + 5);
+    const afterClose = store.getClip(e.id).start - base;
+    const cs = store.getClip(c.id).start;
+    const q = store.rippleTrim([c.id], cs + 0.5, 'start');
+    const afterQ = { start: store.getClip(c.id).start - cs, dur: store.getClip(c.id).duration };
+    store.rippleTrim([c.id], cs + 1, 'end');
+    const afterW = store.getClip(c.id).duration;
+    player.pause();
+    store.removeTrack(tr.id);
+    return { afterRipple, closed, afterClose, q, afterQ, afterW };
+  });
+  check('ripple delete, close gap and Q / W ripple trims close the holes they leave',
+    approx(ripple.afterRipple.c, 2, 0.001) && approx(ripple.afterRipple.e, 6, 0.001) && ripple.afterRipple.a === 0 && ripple.closed === 1 && approx(ripple.afterClose, 4, 0.001) && ripple.q === 1 && approx(ripple.afterQ.start, 0, 0.001) && approx(ripple.afterQ.dur, 1.5, 0.001) && approx(ripple.afterW, 1, 0.001),
+    JSON.stringify(ripple));
+
+  // captions: an SRT file becomes a caption track, and the track exports back as SRT / WebVTT
+  const srt = '1\r\n00:00:01,000 --> 00:00:02,500\r\nMerhaba <i>dünya</i>\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nİkinci satır\r\nüçüncü\r\n';
+  const cc = await page.evaluate(async (text) => {
+    const { store, importCaptions } = window.veditor;
+    const tr = await importCaptions(new File([text], 'film.srt', { type: 'application/x-subrip' }));
+    const clips = store.clipsOnTrack(tr.id).map((c) => ({ s: c.start, d: Math.round(c.duration * 1000) / 1000, text: c.text, bg: c.bgEnabled }));
+    return { id: tr.id, name: tr.name, clips, sel: store.selection.trackId === tr.id };
+  }, srt);
+  await page.waitForSelector('[data-testid=caption-export] #btnExportVTT', { timeout: 3000 });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnExportVTT')]);
+  const vtt = readFileSync(await dl.path(), 'utf8');
+  check('an SRT file imports as a caption track and exports back as WebVTT',
+    cc.clips.length === 2 && cc.clips[0].s === 1 && cc.clips[0].d === 1.5 && cc.clips[0].text === 'Merhaba dünya' && cc.clips[1].text === 'İkinci satır\nüçüncü' && cc.clips[0].bg
+      && vtt.startsWith('WEBVTT') && vtt.includes('00:00:01.000 --> 00:00:02.500\nMerhaba dünya') && vtt.includes('00:00:03.000 --> 00:00:04.000'),
+    JSON.stringify({ cc, vtt: vtt.slice(0, 120) }));
+  await page.evaluate((id) => { const { store } = window.veditor; store.removeTrack(id); store.clearSelection(); }, cc.id);
+
+  // ---- curves and clip audio effects ----
+  const curveCard = await page.evaluate(async () => {
+    const { store, player, importFiles } = window.veditor;
+    player.pause();
+    const cv = document.createElement('canvas'); cv.width = 320; cv.height = 180;
+    const cg = cv.getContext('2d'); cg.fillStyle = '#404040'; cg.fillRect(0, 0, 160, 180); cg.fillStyle = '#c0c0c0'; cg.fillRect(160, 0, 160, 180);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    const [m] = await importFiles([new File([blob], 'curvecard.png', { type: 'image/png' })]);
+    await new Promise((r) => { const img = store.media.get(m.id).image; if (!img || img.complete) r(); else img.onload = r; });
+    const free = store.projectDuration() + 1;
+    const top = store.addTrack('video');
+    store.project.tracks.splice(store.project.tracks.indexOf(top), 1); store.project.tracks.unshift(top);
+    const c = store.addClip({ trackId: top.id, mediaId: m.id, name: 'curvecard', start: free, duration: 3 });
+    player._syncNodes();
+    const at = free + 1, g = player.canvas.getContext('2d');
+    const px = (x) => { player.render(at); return [...g.getImageData(x, 540, 1, 1).data.slice(0, 3)]; };
+    const curves = (cv2) => store.updateClip(c.id, { grade: { ...store.getClip(c.id).grade, curves: { luma: [[0, 0], [1, 1]], red: [[0, 0], [1, 1]], green: [[0, 0], [1, 1]], blue: [[0, 0], [1, 1]], ...cv2 } } }, { silent: true });
+    const out = { dark: px(400), light: px(1500) };
+    curves({ luma: [[0, 0], [0.25, 0.12], [0.75, 0.9], [1, 1]] }); out.sDark = px(400); out.sLight = px(1500);
+    curves({ invert: 1, luma: [[0, 1], [1, 0]] }); out.inv = px(400);
+    curves({}); out.back = px(400);
+    store.selectClips([c.id]); player.seek(at);
+    return { id: c.id, mediaId: m.id, trackId: top.id, at, ...out };
+  });
+  check('RGB curves: an S-curve deepens the darks and lifts the lights, a negative curve inverts',
+    curveCard.sDark[0] < curveCard.dark[0] - 15 && curveCard.sLight[0] > curveCard.light[0] + 10 && curveCard.inv[0] > 170 && curveCard.back[0] === curveCard.dark[0],
+    JSON.stringify(curveCard));
+
+  // the curve editor: drag the red curve up in the middle, then one undo takes the whole drag back
+  await page.waitForSelector('#curveEditor', { timeout: 5000 });
+  // give the settings panel room for the whole graph, then bring it into view
+  await page.evaluate(() => { window.veditor.dock?.api.getPanel('inspector')?.group.api.setSize({ height: 700 }); });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.querySelector('[data-testid=curve-graph]').scrollIntoView({ block: 'center' }));
+  await page.click('#curveEditor [data-curve=red]');
+  const graph = await page.locator('[data-testid=curve-graph]').boundingBox();
+  await page.mouse.move(graph.x + graph.width * 0.25, graph.y + graph.height * 0.75); await page.mouse.down();
+  for (const k of [0.7, 0.62, 0.55, 0.5]) await page.mouse.move(graph.x + graph.width * 0.25, graph.y + graph.height * k);
+  await page.mouse.up();
+  const curveUi = await page.evaluate(({ id, at }) => {
+    const { store, player } = window.veditor;
+    const red = store.getClip(id).grade.curves.red;
+    player.render(at);
+    const p = [...player.canvas.getContext('2d').getImageData(400, 540, 1, 1).data.slice(0, 3)];
+    store.undo();
+    return { red, p, afterUndo: store.getClip(id).grade.curves.red.length, points: document.querySelectorAll('#curveEditor [data-point]').length };
+  }, curveCard);
+  check('the curve editor adds a point where the graph is dragged, the picture follows, and one undo removes it',
+    curveUi.red.length === 3 && Math.abs(curveUi.red[1][0] - 0.25) < 0.03 && curveUi.red[1][1] > 0.45 && curveUi.p[0] > curveUi.p[1] + 40 && curveUi.afterUndo === 2,
+    JSON.stringify(curveUi));
+  await page.evaluate(({ id, mediaId, trackId }) => { const { store } = window.veditor; store.removeClips([id]); store.removeTrack(trackId); store.removeMedia(mediaId); store.clearSelection(); }, curveCard);
+  await page.evaluate(() => window.veditor.dock?.reset());
+  await page.waitForTimeout(300);
+
+  // audio effects rendered offline: each one does what it says on a known signal
+  const afx = await page.evaluate(async () => {
+    const { build } = window.veditor.audioFx;
+    const rms = (d, from = 0) => { let s = 0; for (let i = from; i < d.length; i++) s += d[i] * d[i]; return Math.sqrt(s / Math.max(1, d.length - from)); };
+    const render = async (fx, make, seconds = 1) => {
+      const ctx = new OfflineAudioContext(2, 44100 * seconds, 44100);
+      const src = make(ctx);
+      const chain = build(ctx, { highPass: 0, lowPass: 0, eqLow: 0, eqMid: 0, eqMidFreq: 1000, eqHigh: 0, compOn: false, compThreshold: -24, compRatio: 4, compAttack: 10, compRelease: 250, compMakeup: 0, delayTime: 0.3, delayFeedback: 0.35, delayMix: 0, reverbDecay: 2, reverbMix: 0, pan: 0, ...fx });
+      src.connect(chain.input); chain.output.connect(ctx.destination);
+      const buf = await ctx.startRendering();
+      return [buf.getChannelData(0), buf.getChannelData(1)];
+    };
+    const sine = (f, a = 0.5) => (ctx) => { const o = ctx.createOscillator(); o.frequency.value = f; const g = ctx.createGain(); g.gain.value = a; o.connect(g); o.start(); return g; };
+    const click = (ctx) => { const b = ctx.createBuffer(1, 441, 44100); b.getChannelData(0).fill(0.8); const s = ctx.createBufferSource(); s.buffer = b; s.start(); return s; };
+    const ratio = async (fx, src) => rms((await render(fx, src))[0], 4410) / rms((await render({}, src))[0], 4410);
+    return {
+      highPass: await ratio({ highPass: 1000 }, sine(100)),
+      lowPass: await ratio({ lowPass: 500 }, sine(5000)),
+      bass: await ratio({ eqLow: 12 }, sine(60)),
+      comp: await ratio({ compOn: true, compThreshold: -30, compRatio: 10, compAttack: 1 }, sine(440, 0.9)),
+      panRight: await (async () => { const [l, r] = await render({ pan: -1 }, sine(440)); return { l: rms(l), r: rms(r) }; })(),
+      reverbTail: rms((await render({ reverbMix: 0.6, reverbDecay: 2 }, click))[0], 22050),
+      dryTail: rms((await render({}, click))[0], 22050),
+      echo: await (async () => { const [l] = await render({ delayMix: 0.8, delayTime: 0.25, delayFeedback: 0 }, click); let m = 0; for (let i = 11000; i < 11500; i++) m = Math.max(m, Math.abs(l[i])); return m; })(),
+    };
+  });
+  check('clip audio effects: high/low-pass cut, the EQ boosts, the compressor tames, pan, echo and reverb work',
+    afx.highPass < 0.1 && afx.lowPass < 0.1 && afx.bass > 2.5 && afx.comp < 0.7 && afx.panRight.r < 0.001 && afx.panRight.l > 0.3 && afx.reverbTail > 0.001 && afx.dryTail < 1e-6 && afx.echo > 0.3,
+    JSON.stringify(afx));
+
+  // in the player, a clip gets an effect chain only while it has an effect
+  const routed = await page.evaluate(() => {
+    const { store, player } = window.veditor;
+    player.ensureAudio(); player._syncNodes();
+    const c = store.project.clips.find((x) => player.nodes.get(x.id)?.src);
+    if (!c) return { found: false };
+    const n = player.nodes.get(c.id);
+    store.updateClip(c.id, { audioFx: { ...c.audioFx, pan: 0.5 } }, { silent: true }); player._syncElements(player.currentTime);
+    const on = !!n.fx;
+    store.updateClip(c.id, { audioFx: { ...c.audioFx, pan: 0 } }, { silent: true }); player._syncElements(player.currentTime);
+    return { found: true, on, off: !n.fx };
+  });
+  check('a clip is routed through its effect chain only while an effect is set', routed.found && routed.on && routed.off, JSON.stringify(routed));
+
+  // ---- three-point editing: In / Out on the source, insert (,), overwrite (.), lift (;), extract (') ----
+  const tpSetup = await page.evaluate(() => {
+    const { store, player } = window.veditor;
+    player.pause();
+    const media = [...store.media.values()].find((m) => m.name === 'clipA.webm');
+    const base = Math.ceil(store.projectDuration()) + 3;
+    const tr = store.addTrack('video');
+    const a = store.addClip({ trackId: tr.id, kind: 'text', text: 'A', start: base, duration: 2 });
+    const b = store.addClip({ trackId: tr.id, kind: 'text', text: 'B', start: base + 2, duration: 2 });
+    return { mediaId: media.id, base, tr: tr.id, a: a.id, b: b.id };
+  });
+  await page.click(`.media-card[data-id="${tpSetup.mediaId}"]`);
+  await page.waitForSelector('#sourceMarks');
+  const arm = () => page.evaluate(({ mediaId, base, tr }) => {
+    const { store, player } = window.veditor;
+    store.selectTrack(tr);
+    store.setSourceMark(mediaId, 'in', 1); store.setSourceMark(mediaId, 'out', 2.5);
+    player.seek(base + 1);
+    document.activeElement?.blur?.();
+  }, tpSetup);
+  const onTrack = () => page.evaluate(({ tr, base }) => window.veditor.store.clipsOnTrack(tr).map((c) => ({ k: c.kind === 'text' ? c.text : 'M', s: Math.round((c.start - base) * 1000) / 1000, d: Math.round(c.duration * 1000) / 1000, o: c.kind === 'media' ? c.offset : undefined })), tpSetup);
+  await arm();
+  const marksUi = await page.evaluate(() => ({ in: document.getElementById('sourceMarks').dataset.in, out: document.getElementById('sourceMarks').dataset.out, range: document.getElementById('sourceMarkRange')?.textContent }));
+  await page.keyboard.press(',');
+  const inserted = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  const undone = await onTrack();
+  await arm();
+  await page.click('#btnOverwriteEdit');
+  const overwritten = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  // the timeline's own In / Out: I and O at the playhead, then lift and extract
+  const programMark = async (sec, key) => { await page.evaluate(({ base, sec }) => { const { store, player } = window.veditor; store.setActiveMonitor('program'); player.seek(base + sec); document.activeElement?.blur?.(); }, { base: tpSetup.base, sec }); await page.keyboard.press(key); };
+  await programMark(0.5, 'i'); await programMark(1.5, 'o');
+  const range = await page.evaluate(() => ({ ...window.veditor.store.programMarks, shown: !!document.querySelector('#tlRange:not([hidden])'), buttons: !!document.getElementById('btnLift') && !!document.getElementById('btnExtract') }));
+  await page.keyboard.press(';');
+  const lifted = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  await programMark(0.5, 'i'); await programMark(1.5, 'o');
+  await page.keyboard.press("'");
+  const extracted = await onTrack();
+  await page.evaluate(({ tr, mediaId }) => { const { store } = window.veditor; store.removeTrack(tr); store.clearMarks('source', mediaId); store.clearMarks('program'); store.clearSelection(); }, tpSetup);
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  check('three-point insert: the marked source range goes in at the playhead and pushes the rest along; one undo',
+    marksUi.in === '1' && marksUi.out === '2.5' && same(inserted, [{ k: 'A', s: 0, d: 1 }, { k: 'M', s: 1, d: 1.5, o: 1 }, { k: 'A', s: 2.5, d: 1 }, { k: 'B', s: 3.5, d: 2 }]) && same(undone, [{ k: 'A', s: 0, d: 2 }, { k: 'B', s: 2, d: 2 }]),
+    JSON.stringify({ marksUi, inserted, undone }));
+  check('three-point overwrite replaces what is under the range, without moving anything',
+    same(overwritten, [{ k: 'A', s: 0, d: 1 }, { k: 'M', s: 1, d: 1.5, o: 1 }, { k: 'B', s: 2.5, d: 1.5 }]), JSON.stringify(overwritten));
+  check('lift leaves a gap in the In–Out range, extract closes it',
+    range.in != null && range.out != null && range.shown && range.buttons
+      && same(lifted, [{ k: 'A', s: 0, d: 0.5 }, { k: 'A', s: 1.5, d: 0.5 }, { k: 'B', s: 2, d: 2 }])
+      && same(extracted, [{ k: 'A', s: 0, d: 0.5 }, { k: 'A', s: 0.5, d: 0.5 }, { k: 'B', s: 1, d: 2 }]),
+    JSON.stringify({ range, lifted, extracted }));
+
+  // ---- auto-save: a tab that closes comes back from this browser's storage ----
+  {
+    const ctxA = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: 'tr-TR' });
+    const pa = await ctxA.newPage();
+    await pa.goto(base + '/video-editor');
+    await pa.waitForFunction(() => window.veditor && window.veditor.store);
+    await pa.setInputFiles('#fileInput', join(fixtures, 'clipB.webm'));
+    await pa.waitForFunction(() => [...window.veditor.store.media.values()].some((m) => !m.analyzing), null, { timeout: 30000 });
+    await pa.evaluate(() => { const { store, addMediaToTimeline, addTextClip } = window.veditor; const m = [...store.media.values()][0]; addMediaToTimeline(m.id, { time: 0 }); addTextClip(1, 'KAYIT'); store.project.name = 'Otomatik Test'; store.changed('name'); });
+    await pa.waitForSelector('#autosaveStatus[data-state=saved]', { timeout: 10000 });
+    const savedLabel = await pa.textContent('#autosaveStatus');
+    await pa.close();
+    const pb = await ctxA.newPage();
+    await pb.goto(base + '/video-editor');
+    await pb.waitForSelector('#restoreBanner', { timeout: 10000 });
+    const banner = await pb.textContent('#restoreBanner');
+    await pb.click('#btnRestoreSession');
+    await pb.waitForFunction(() => window.veditor.store.project.clips.length === 2 && [...window.veditor.store.media.values()].every((m) => !m.analyzing), null, { timeout: 30000 });
+    const back = await pb.evaluate(() => { const { store } = window.veditor; const media = [...store.media.values()]; return { name: store.project.name, clips: store.project.clips.map((c) => c.kind), linked: store.project.clips.filter((c) => c.kind === 'media').every((c) => store.media.has(c.mediaId)), media: media.map((m) => m.name), banner: !!document.getElementById('restoreBanner') }; });
+    check('auto-save keeps the project and its media in the browser, and a new tab restores them',
+      /Otomatik kaydedildi/.test(savedLabel) && /Otomatik Test/.test(banner) && back.name === 'Otomatik Test' && back.clips.includes('media') && back.clips.includes('text') && back.linked && back.media[0] === 'clipB.webm' && !back.banner,
+      JSON.stringify({ savedLabel, banner, back }));
+    await ctxA.close();
+  }
+
+  // ---- the playhead is a handle of its own, and a double click on a layer opens its properties ----
+  const before = await page.evaluate(() => { const { store, player } = window.veditor; player.pause(); player.seek(1); store.clearSelection(); return { starts: store.project.clips.map((c) => c.start), sel: store.selection.clipIds.size }; });
+  await page.waitForTimeout(200);
+  const grip = await page.locator('#tlPlayheadHit').boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 140); await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2 + 120, grip.y + 140, { steps: 6 }); await page.mouse.up();
+  const afterGrip = await page.evaluate(() => { const { store, player } = window.veditor; return { t: player.currentTime, starts: store.project.clips.map((c) => c.start), sel: store.selection.clipIds.size }; });
+  check('the playhead can be grabbed anywhere along it and dragged without moving clips',
+    afterGrip.t > 1.5 && JSON.stringify(afterGrip.starts) === JSON.stringify(before.starts) && afterGrip.sel === 0,
+    JSON.stringify({ t: afterGrip.t, moved: JSON.stringify(afterGrip.starts) !== JSON.stringify(before.starts), sel: afterGrip.sel }));
+  const cv = await page.locator('#previewStage canvas').boundingBox();
+  await page.mouse.dblclick(cv.x + cv.width / 2, cv.y + cv.height / 2);
+  await page.waitForTimeout(400);
+  const dbl = await page.evaluate(() => ({ sel: window.veditor.store.selectedClips().map((c) => c.kind), title: document.getElementById('inspectorTitle')?.textContent, playing: window.veditor.player.playing }));
+  check('double-clicking a layer on the preview selects it and opens its properties', dbl.sel.length === 1 && dbl.title === 'Klip' && !dbl.playing, JSON.stringify(dbl));
+  await page.evaluate(() => window.veditor.store.clearSelection());
+
   // ---- dockable panels ----
   const box = () => page.evaluate(() => {
     const rect = (id) => { const el = document.getElementById(id); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom) }; };
@@ -301,7 +800,7 @@ try {
     layout.docW <= layout.vw && Object.values(p).every((b) => b && b.w > 60 && b.h > 60 && b.right <= layout.vw + 1 && b.bottom <= layout.vh + 1),
     JSON.stringify({ docW: layout.docW, vw: layout.vw, panels: p }));
   check('the default arrangement: settings top-left, the source player under it, the timeline across the bottom',
-    layout.tabs.length === 5 && p.inspectorPanel.x < p.previewPanel.x && p.sourcePanel.x === p.inspectorPanel.x && p.sourcePanel.y >= p.inspectorPanel.bottom - 40
+    layout.tabs.length === 6 && p.inspectorPanel.x < p.previewPanel.x && p.sourcePanel.x === p.inspectorPanel.x && p.sourcePanel.y >= p.inspectorPanel.bottom - 40
       && p.timelinePanel.y >= p.previewPanel.bottom - 40 && p.timelinePanel.w > layout.vw * 0.9 && p.libraryPanel.x > p.previewPanel.x,
     JSON.stringify({ tabs: layout.tabs, inspector: p.inspectorPanel, source: p.sourcePanel, timeline: p.timelinePanel }));
 
@@ -347,6 +846,31 @@ try {
   await page.keyboard.press('Escape');
   check('the layout menu hides a panel and brings it back', hidden === false && restored === true, JSON.stringify({ hidden, restored }));
 
+  // a panel closed with its own × button must lose its tick in the layout menu too
+  await page.locator('.dv-tab').filter({ hasText: await page.evaluate(() => window.veditor.dock.api.getPanel('source').title) }).first().hover();
+  await page.evaluate(() => { const tab = [...document.querySelectorAll('.dv-tab')].find((el) => el.textContent.includes(window.veditor.dock.api.getPanel('source').title)); tab.querySelector('.dv-default-tab-action').click(); });
+  await page.waitForTimeout(250);
+  await page.click('#btnLayout');
+  await page.waitForSelector('#layoutMenu');
+  const afterX = await page.evaluate(() => ({ panel: !!document.getElementById('sourcePanel'), state: document.querySelector('#layoutMenu [data-panel="source"]').getAttribute('data-state'), others: document.querySelector('#layoutMenu [data-panel="preview"]').getAttribute('data-state') }));
+  await page.click('#layoutMenu [data-panel="source"]');
+  await page.waitForTimeout(250);
+  const backTick = await page.evaluate(() => ({ panel: !!document.getElementById('sourcePanel'), state: document.querySelector('#layoutMenu [data-panel="source"]').getAttribute('data-state') }));
+  await page.keyboard.press('Escape');
+  check('closing a panel with its × clears its tick in the layout menu',
+    afterX.panel === false && afterX.state === 'unchecked' && afterX.others === 'checked' && backTick.panel && backTick.state === 'checked',
+    JSON.stringify({ afterX, backTick }));
+
+  // selecting a picture layer on the timeline brings a closed properties panel back
+  await page.evaluate(() => { window.veditor.store.clearSelection(); window.veditor.dock.api.getPanel('inspector').api.close(); });
+  await page.waitForTimeout(250);
+  const closedFirst = await page.evaluate(() => !document.getElementById('inspectorPanel'));
+  const videoClip = await page.evaluate(() => { const { store } = window.veditor; const c = store.project.clips.find((x) => store.getTrack(x.trackId)?.kind === 'video' && x.kind !== 'text'); return c.id; });
+  await page.locator(`.clip[data-clip-id="${videoClip}"]`).click({ position: { x: 30, y: 30 } });
+  await page.waitForTimeout(400);
+  const reopened = await page.evaluate(() => ({ panel: !!document.getElementById('inspectorPanel'), title: document.getElementById('inspectorTitle')?.textContent, sel: window.veditor.store.selection.clipIds.size }));
+  check('selecting a video clip on the timeline reopens the closed properties panel', closedFirst && reopened.panel && reopened.title === 'Klip' && reopened.sel === 1, JSON.stringify({ closedFirst, ...reopened }));
+
   // A real drag of a tab, the way a user rearranges the workspace. Playwright's drag support is
   // what drives it: hand-rolled mouse moves depend on the compositor starting a native drag within
   // a guessed delay, which a loaded CI machine does not do. What is asserted is the outcome a user
@@ -368,7 +892,7 @@ try {
   await page.waitForTimeout(600);
   const afterReset = await box();
   check('the default arrangement can be restored, with its original proportions',
-    afterReset.panels.libraryPanel.x > afterReset.panels.previewPanel.x && afterReset.panels.sourcePanel.x === afterReset.panels.inspectorPanel.x && afterReset.tabs.length === 5
+    afterReset.panels.libraryPanel.x > afterReset.panels.previewPanel.x && afterReset.panels.sourcePanel.x === afterReset.panels.inspectorPanel.x && afterReset.tabs.length === 6
       && approx(afterReset.panels.inspectorPanel.w, p.inspectorPanel.w, 2) && approx(afterReset.panels.libraryPanel.w, p.libraryPanel.w, 2) && approx(afterReset.panels.sourcePanel.h, p.sourcePanel.h, 2),
     JSON.stringify(afterReset.panels));
   check('Turkish locale picks Turkish UI', layout.lang === 'tr' && /Özellikler|Klip|Kanal|Proje/.test(layout.title), layout.title);
@@ -458,6 +982,10 @@ try {
   try {
     await p2.goto(base + '/video-editor');
     await p2.waitForFunction(() => window.veditor && window.veditor.tl);
+    // play on an empty timeline explains itself instead of silently doing nothing
+    await p2.click('#btnPlay');
+    const emptyToast = await p2.waitForFunction(() => [...document.querySelectorAll('[data-sonner-toast]')].map((x) => x.textContent).find((x) => /Zaman çizelgesi boş/.test(x)) || null, null, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => null);
+    check('Play on an empty timeline says why nothing happens', !!emptyToast, String(emptyToast).slice(0, 80));
     await p2.setInputFiles('#fileInput', [join(fixtures, 'clipA.webm')]);
     await p2.waitForFunction(() => document.querySelectorAll('.media-card').length === 1 && [...window.veditor.store.media.values()].every((m) => !m.analyzing), null, { timeout: 30000 });
     await p2.hover('.media-card'); await p2.click('.media-card .actions button:first-child'); // "+" → add to timeline
@@ -481,7 +1009,7 @@ try {
     await p2.waitForFunction(() => window.veditor && window.veditor.tl && document.querySelectorAll('.clip').length === 1);
     await p2.waitForTimeout(500);
     const stackedAfter = await p2.evaluate(() => window.veditor.dock.api.getPanel('inspector').group.panels.map((x) => x.id));
-    check('the panel arrangement survives a trip through the menu', stacked.length === 2 && stackedAfter.join() === stacked.join(), JSON.stringify({ stacked, stackedAfter }));
+    check('the panel arrangement survives a trip through the menu', stacked.length === 3 && stacked.includes('scopes') && stackedAfter.join() === stacked.join(), JSON.stringify({ stacked, stackedAfter }));
     await p2.evaluate(() => window.veditor.dock.reset());
     await p2.waitForTimeout(500);
     await p2.click('#btnPlay');
@@ -490,6 +1018,18 @@ try {
     check('project kept and Play works after switching menu pages', r2.playing && r2.t > paused.t + 1.0 && r2.px[2] > 100 && r2.actives === 1, JSON.stringify({ pausedAt: paused.t, r2 }));
     await p2.keyboard.press('Space');
     await p2.screenshot({ path: join(outDir, 'real-user.png') });
+    // the audio-only picker: what a phone needs to reach the music and recordings stored on it
+    const audioAccept = await p2.getAttribute('#audioFileInput', 'accept');
+    const nBefore = await p2.evaluate(() => window.veditor.store.media.size);
+    await p2.setInputFiles('#audioFileInput', [join(fixtures, 'tone.wav')]);
+    await p2.waitForFunction((n) => window.veditor.store.media.size === n + 1, nBefore, { timeout: 20000 }).catch(() => {});
+    const viaAudio = await p2.evaluate(() => [...window.veditor.store.media.values()].map((m) => m.kind));
+    const titles = await p2.evaluate(() => [...document.querySelectorAll('.dv-tab')].map((x) => x.textContent.trim()));
+    check('the Audio File button imports device audio through an audio-only picker',
+      /audio\/\*/.test(audioAccept) && !/video|image/.test(audioAccept) && /\.mp3/.test(audioAccept) && viaAudio.includes('audio') && viaAudio.length === nBefore + 1,
+      JSON.stringify({ audioAccept: audioAccept.slice(0, 40), viaAudio }));
+    check('panels are named Composer / Editor, Import Player and Imported Media',
+      titles.includes('Composer / Editör') && titles.includes('Import Oynatıcı') && titles.includes('İçe Aktarılan Medya'), JSON.stringify(titles));
     check('no page errors (real-user run)', errs2.length === 0, errs2.join(' ; ').slice(0, 500));
   } catch (e) {
     failures++; console.error('❌ real-user run crashed:', e);
@@ -780,6 +1320,18 @@ try {
     const playing = await p5.evaluate(() => { const v = document.getElementById('playerVideo'); return { t: v.currentTime, w: v.videoWidth, title: document.getElementById('playerTitle').textContent }; });
     check('a channel plays', playing.t > 0.3 && playing.w === 640 && playing.title === 'Haber 1', JSON.stringify(playing));
 
+    // the filter pull-downs are drawn dark with light text (they were white on white in the dark theme),
+    // and switching channel introduces it with the "now playing" card
+    const legible = await p5.evaluate(() => {
+      const sel = document.querySelector('#filterBar select'); const opt = sel?.querySelector('option');
+      const lum = (c) => { const m = /oklch\(([\d.]+)/.exec(c) || []; if (m[1]) return +m[1]; const r = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return r ? (0.2126 * r[1] + 0.7152 * r[2] + 0.0722 * r[3]) / 255 : NaN; };
+      const o = opt && getComputedStyle(opt);
+      const card = document.getElementById('nowPlayingCard');
+      return { scheme: sel && getComputedStyle(sel).colorScheme, bg: o && lum(o.backgroundColor), fg: o && lum(o.color), card: !!card && card.textContent.includes('Haber 1') };
+    });
+    check('filter pull-downs are legible in the dark theme, and a switched-to channel is introduced',
+      legible.scheme === 'dark' && legible.bg < 0.4 && legible.fg > 0.8 && legible.card, JSON.stringify(legible));
+
     // ---- recording, then straight into the editor ----
     await p5.click('#btnRecord');
     await p5.waitForSelector('#recBadge', { timeout: 10000 });
@@ -792,7 +1344,7 @@ try {
     await p5.waitForFunction(() => [...(window.veditor?.store.media.values() ?? [])].some((m) => !m.analyzing), null, { timeout: 60000 }).catch(() => null);
     const inEditor = await p5.evaluate(() => [...window.veditor.store.media.values()].map((m) => ({ name: m.name, kind: m.kind, duration: +m.duration.toFixed(1), w: m.width })));
     check('a recording of the stream lands in the editor as a usable clip',
-      /Haber 1\.webm/.test(recorded) && p5.url().includes('/video-editor')
+      /Haber 1\.mp4/.test(recorded) && p5.url().includes('/video-editor')
         && inEditor.length === 1 && inEditor[0].kind === 'video' && inEditor[0].duration >= 1.5 && inEditor[0].w === 640,
       JSON.stringify({ recorded: recorded.slice(0, 60), inEditor }));
 
@@ -901,7 +1453,7 @@ try {
     await p5.click('#btnShare');                              // stop sharing
     await p5.waitForFunction(() => document.getElementById('playerStatus')?.dataset.sharing === 'false', null, { timeout: 10000 });
     check('the shared screen is shown and can be recorded',
-      shared.srcObject && shared.w === 320 && /Ekran paylaşılıyor/.test(shared.badge) && /ekran\.webm/.test(sharedRec),
+      shared.srcObject && shared.w === 320 && /Ekran paylaşılıyor/.test(shared.badge) && /ekran\.mp4/.test(sharedRec),
       JSON.stringify({ shared, sharedRec: sharedRec.slice(0, 50) }));
     // ---- a phone: the list is what matters, so the filters fold away behind the menu button ----
     const phone = await b5.newPage({ ...devices['Pixel 7'], locale: 'tr-TR' });
@@ -942,9 +1494,23 @@ try {
       await phone.waitForTimeout(300);
       const folded = await phone.evaluate(() => ({ selects: document.querySelectorAll('#filterBar select').length, list: Math.round(document.getElementById('channelScroller').getBoundingClientRect().height) }));
       check('the menu button opens the filters on a phone and folds them away again',
-        filtered.length === 1 && filtered[0] === 'Sport Eins' && folded.selects === 0 && folded.list > 300,
+        // the app menu is a bar along the bottom on a phone, so the list shares the height with it
+        filtered.length === 1 && filtered[0] === 'Sport Eins' && folded.selects === 0 && folded.list > 260,
         JSON.stringify({ filtered, folded }));
       await phone.screenshot({ path: join(outDir, 'live-tv-phone.png') }).catch(() => {});
+      // the editor on the same phone: preview on top, the other panels as tabs, nothing wider than the screen
+      await phone.goto(base + '/video-editor');
+      await phone.waitForSelector('#mobileTabs', { timeout: 30000 });
+      await phone.click('#mobileTabs [data-tab=inspector]');
+      await phone.waitForTimeout(300);
+      const ed = await phone.evaluate(() => {
+        const r = (id) => { const e = document.getElementById(id); if (!e) return null; const b = e.getBoundingClientRect(); return { y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; };
+        return { preview: r('previewPanel'), inspector: r('inspectorPanel'), dock: !!document.querySelector('.dv-dockview'), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, vw: innerWidth };
+      });
+      check('on a phone the editor shows the preview on top and the panels as tabs',
+        !ed.dock && ed.overflowX === 0 && ed.preview && ed.preview.w === ed.vw && ed.preview.h > 150 && ed.inspector && ed.inspector.y > ed.preview.y + ed.preview.h && ed.inspector.h > 200,
+        JSON.stringify(ed));
+      await phone.screenshot({ path: join(outDir, 'editor-phone.png') }).catch(() => {});
     } finally {
       await phone.close();
     }
@@ -1009,8 +1575,9 @@ try {
       await tv2.waitForSelector('#channelList .channel-row', { timeout: 60000 });
       const beforeScan = await tv2.textContent('#channelCount');
       await tv2.click('#btnScan');
-      await tv2.waitForSelector('#scanProgress', { timeout: 15000 });
-      const running = await tv2.evaluate(() => document.getElementById('scanProgress').textContent.replace(/\s+/g, ' ').trim());
+      // three channels can be swept in a moment, so the progress line is read the instant it appears –
+      // a separate read afterwards could find it already gone
+      const running = await tv2.waitForFunction(() => document.getElementById('scanProgress')?.textContent.replace(/\s+/g, ' ').trim() || null, null, { timeout: 15000, polling: 'raf' }).then((h) => h.jsonValue());
       await tv2.waitForSelector('#channelCount', { timeout: 120000 });
       await tv2.waitForTimeout(600);
       const swept = await tv2.evaluate(() => ({
@@ -1031,6 +1598,90 @@ try {
     } finally {
       await tv2.screenshot({ path: join(outDir, 'live-tv-scan.png') }).catch(() => {});
       await tv2.close();
+    }
+
+    // ---- timeshift: a live HLS channel can be paused and rewound, and shows the broadcast moving on ----
+    const tv3 = await b5.newPage({ viewport: { width: 1400, height: 900 }, locale: 'tr-TR' });
+    const errs7 = [];
+    tv3.on('pageerror', (e) => errs7.push(e.message));
+    try {
+      await tv3.goto(`${base}/player?playlist=/iptv/dvr.m3u&api=`);
+      await tv3.waitForSelector('#channelList .channel-row', { timeout: 60000 });
+      await tv3.click('.channel-row >> text=Canli DVR');
+      await tv3.waitForSelector('#timeshiftBar[data-live="true"]', { timeout: 30000 });
+      await tv3.waitForTimeout(4500);                      // let the whole window get published
+      const bar = () => tv3.evaluate(() => { const b = document.getElementById('timeshiftBar'); const v = document.getElementById('playerVideo');
+        return { live: b.dataset.live, atLive: b.dataset.atLive, paused: b.dataset.paused, behind: +b.dataset.behind, range: +b.dataset.range, t: +v.currentTime.toFixed(2),
+          ahead: !!document.getElementById('timeshiftAhead'), moving: !!document.querySelector('#timeshiftAhead.ts-ahead-moving'), label: document.getElementById('tsBehind')?.textContent ?? '', badge: !!document.getElementById('tsLiveBadge') }; });
+      const playing = await bar();
+      await tv3.click('#btnTsPlay');                       // pause
+      await tv3.waitForTimeout(600);
+      const paused1 = await bar();
+      await tv3.waitForTimeout(4000);
+      const paused2 = await bar();
+      check('a paused live channel shows the broadcast moving on without the viewer',
+        playing.live === 'true' && paused1.paused === 'true' && paused2.behind > paused1.behind + 2.5 && paused2.atLive === 'false' && paused2.ahead && paused2.moving && /Duraklatıldı/.test(paused2.label),
+        JSON.stringify({ playing, paused1, paused2 }));
+      await tv3.click('#btnTsBack');                       // rewind within what is buffered
+      await tv3.waitForTimeout(400);
+      const rewound = await bar();
+      await tv3.click('#btnGoLive');
+      await tv3.waitForTimeout(1200);
+      const back = await bar();
+      check('a live channel can be rewound, and "go live" catches up again',
+        rewound.t < paused2.t - 0.3 && back.paused === 'false' && back.atLive === 'true' && back.badge,
+        JSON.stringify({ rewound, back }));
+
+      // a channel that will not play gets a third way out: the address in a frame on this page
+      await tv3.click('.channel-row >> text=Web Oynatici');
+      await tv3.waitForFunction(() => document.getElementById('playerTitle')?.textContent === 'Web Oynatici' && !!document.querySelector('#playerError #btnFrame'), null, { timeout: 30000 });
+      const offered = await tv3.evaluate(() => ({ buttons: document.querySelectorAll('#playerError button, #playerError a').length, disabled: document.getElementById('btnFrame')?.disabled }));
+      await tv3.click('#btnFrame');
+      await tv3.waitForSelector('#playerFrame', { timeout: 10000 });
+      await tv3.waitForTimeout(2000);
+      const frame = tv3.frames().find((f) => f.url().endsWith('/iptv/webplayer.html'));
+      const inFrame = frame ? await frame.evaluate(() => { const v = document.getElementById('v'); return { t: +v.currentTime.toFixed(1), w: v.videoWidth }; }) : null;
+      await tv3.click('#btnFrameClose');
+      const closed = await tv3.evaluate(() => ({ frame: !!document.getElementById('playerFrame'), error: !!document.getElementById('playerError') }));
+      // an HLS address in a browser without native HLS cannot be framed, and says why
+      await tv3.click('.channel-row >> text=Kapali HLS');
+      // the previous channel's error panel is still up for a moment: wait for this channel's own
+      await tv3.waitForFunction(() => document.getElementById('playerTitle')?.textContent === 'Kapali HLS' && !!document.querySelector('#playerError #btnFrame'), null, { timeout: 30000 });
+      const hlsFrame = await tv3.evaluate(() => ({ native: !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'), disabled: document.getElementById('btnFrame')?.disabled, note: document.getElementById('frameUnavailable')?.textContent ?? '' }));
+      check('a failed channel can be tried in a frame on the page, which plays a web-player page',
+        offered.buttons === 3 && offered.disabled === false && !!inFrame && inFrame.t > 0.5 && inFrame.w === 640 && !closed.frame && closed.error
+          && (hlsFrame.native ? hlsFrame.disabled === false : hlsFrame.disabled === true && /HLS/.test(hlsFrame.note)),
+        JSON.stringify({ offered, inFrame, closed, hlsFrame }));
+      check('no page errors (timeshift run)', errs7.length === 0, errs7.join(' ; ').slice(0, 300));
+    } finally {
+      await tv3.screenshot({ path: join(outDir, 'live-tv-timeshift.png') }).catch(() => {});
+      await tv3.close();
+    }
+
+    // ---- the timeshift bar on a phone: inside the picture, every control reachable, nothing off-screen ----
+    const tvm = await b5.newPage({ ...devices['Pixel 7'], locale: 'tr-TR' });
+    try {
+      await tvm.goto(`${base}/player?playlist=/iptv/dvr.m3u&api=`);
+      await tvm.waitForSelector('#channelList .channel-row', { timeout: 60000 });
+      await tvm.click('.channel-row >> text=Canli DVR');
+      await tvm.waitForSelector('#timeshiftBar[data-live="true"]', { timeout: 30000 });
+      await tvm.waitForTimeout(1500);
+      await tvm.tap('#btnTsPlay');
+      await tvm.waitForTimeout(4500);
+      const m = await tvm.evaluate(() => {
+        const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), r: Math.round(b.right) }; };
+        const stage = r(document.getElementById('playerStage')), bar = r(document.getElementById('timeshiftBar'));
+        const controls = ['btnTsPlay', 'btnTsBack', 'btnTsFwd', 'timeshiftTrack', 'btnGoLive'].map((id) => ({ id, ...r(document.getElementById(id)) }));
+        return { vw: innerWidth, stage, bar, controls, paused: document.getElementById('timeshiftBar').dataset.paused, label: document.getElementById('tsBehind')?.textContent ?? '', overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      });
+      const inside = m.controls.every((c) => c.w > 0 && c.x >= 0 && c.r <= m.vw && c.y >= m.stage.y && c.y + c.h <= m.stage.y + m.stage.h);
+      const track = m.controls.find((c) => c.id === 'timeshiftTrack');
+      check('on a phone the timeshift bar fits the picture, with every control reachable',
+        m.paused === 'true' && inside && track.w > 150 && m.bar.y + m.bar.h <= m.stage.y + m.stage.h && m.overflowX === 0 && /Duraklatıldı/.test(m.label),
+        JSON.stringify(m));
+      await tvm.screenshot({ path: join(outDir, 'live-tv-timeshift-phone.png') }).catch(() => {});
+    } finally {
+      await tvm.close();
     }
 
     check('no page errors (live TV run)', errs5.length === 0, errs5.join(' ; ').slice(0, 300));

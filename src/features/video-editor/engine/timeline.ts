@@ -3,7 +3,7 @@ import { clamp, formatDurationShort, type Store } from './state';
 import { PEAKS_PER_SECOND } from './media';
 import { t } from './i18n';
 import type { Player } from './player';
-import type { Clip, MediaItem, Track } from './types';
+import type { Clip, Marker, MediaItem, Track } from './types';
 
 export interface TimelineElements {
   body: HTMLElement; rulerWrap: HTMLElement; ruler: HTMLCanvasElement; headers: HTMLElement;
@@ -15,6 +15,8 @@ export interface TimelineHooks {
   onMessage?: (msg: string) => void;
   onZoom?: (sliderValue: number) => void;
   onClipLiveChange?: (clip: Clip) => void;
+  /** The marker between two touching clips was clicked: `clipId` is the one that follows. */
+  onJunction?: (clipId: string) => void;
 }
 interface DragState { mode: 'move' | 'trimL' | 'trimR'; clipId: string; startX: number; startY: number; moved: boolean; orig: Clip; snapshot: string; maxDur: number }
 
@@ -40,7 +42,8 @@ export class Timeline {
     this._bind();
     this._unsub.push(
       store.on('change', () => this.render()),
-      store.on('selection', () => this._applySelection()),
+      store.on('selection', () => { this._applySelection(); this._drawRuler(); }),
+      store.on('marks', () => { this._drawRuler(); this._drawRange(); }),
       store.on('media', () => this._refreshClipContents()),
       player.on('time', (tm: number) => this._positionPlayhead(tm, true)),
     );
@@ -62,7 +65,7 @@ export class Timeline {
   xToTime(x: number) { return Math.max(0, x / this.pps); }
   contentWidth() {
     const dur = this.store.projectDuration();
-    return Math.max(this.els.body.clientWidth - HEADER_W, this.timeToX(dur) + 600);
+    return Math.max(this.els.body.clientWidth - this.headerW(), this.timeToX(dur) + 600);
   }
   /** Timeline time from a client X coordinate. */
   timeFromClientX(cx: number) {
@@ -93,7 +96,7 @@ export class Timeline {
   }
   zoomFit() {
     const dur = this.store.projectDuration() || 10;
-    this.pps = clamp((this.els.body.clientWidth - HEADER_W - 60) / dur, PPS_MIN, PPS_MAX);
+    this.pps = clamp((this.els.body.clientWidth - this.headerW() - 60) / dur, PPS_MIN, PPS_MAX);
     this.els.body.scrollLeft = 0;
     this.render();
     this.hooks.onZoom && this.hooks.onZoom(this.zoomSliderValue());
@@ -132,6 +135,7 @@ export class Timeline {
     for (const [id, el] of this.clipEls) if (!seenC.has(id)) { el.remove(); this.clipEls.delete(id); }
     this._applySelection();
     this._drawRuler();
+    this._drawRange();
     this._positionPlayhead(this.player.currentTime, false);
   }
 
@@ -197,12 +201,17 @@ export class Timeline {
     return null;
   }
   setDraggingMediaKind(kind: string) { this._dragMediaKind = kind; }
+  /** Width of the track-header column: narrower on a phone (set in CSS), so read it rather than assume it. */
+  headerW() { return this.els.headers.offsetWidth || HEADER_W; }
 
   _makeClipEl(c: Clip) {
     const el = document.createElement('div');
     el.dataset.clipId = c.id;
-    el.innerHTML = `<div class="thumbs"></div><canvas class="wave"></canvas><div class="fade in"></div><div class="fade out"></div><div class="trans in" title="">⟋</div><div class="trans out" title="">⟍</div><div class="clip-label"></div><div class="handle l"></div><div class="handle r"></div>`;
+    el.innerHTML = `<div class="thumbs"></div><canvas class="wave"></canvas><div class="fade in"></div><div class="fade out"></div><div class="trans in" title="">⟋</div><div class="trans out" title="">⟍</div><div class="clip-label"></div><div class="clip-kfs"></div><div class="handle l"></div><div class="handle r"></div><button type="button" class="junction" hidden></button>`;
     el.addEventListener('pointerdown', (e) => this._clipPointerDown(e, c.id));
+    const junction = el.querySelector('.junction') as HTMLButtonElement;
+    junction.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+    junction.addEventListener('click', (e) => { e.stopPropagation(); this.store.selectClips([c.id]); this.hooks.onJunction?.(c.id); });
     // the context menu is handled by the host UI (React ContextMenu on the timeline body)
     return el;
   }
@@ -210,12 +219,26 @@ export class Timeline {
     const m = c.mediaId ? this.store.media.get(c.mediaId) ?? null : null;
     const track = this.store.getTrack(c.trackId);
     const isText = c.kind === 'text';
-    const kind = isText ? 'text' : (m ? m.kind : 'video');
+    const kind = c.kind !== 'media' ? c.kind : (m ? m.kind : 'video');
     const visualKind = track && track.kind === 'audio' ? 'audio' : kind;
     el.className = `clip ${visualKind}${c.muted ? ' muted' : ''}`;
     el.style.left = this.timeToX(c.start) + 'px';
     el.style.width = Math.max(2, this.timeToX(c.duration)) + 'px';
-    el.querySelector('.clip-label')!.textContent = isText ? 'T  ' + (c.text || '').split('\n')[0] : (c.name || (m ? m.name : '?'));
+    el.querySelector('.clip-label')!.textContent = isText ? 'T  ' + (c.text || '').split('\n')[0] : c.kind === 'magnifier' ? '🔍  ' + (c.name || t('mag.name')) : (c.name || (m ? m.name : '?'));
+    // keyframes show as small diamonds along the clip
+    const kfs = el.querySelector('.clip-kfs') as HTMLElement;
+    const kfKey = c.keyframes.map((k) => k.t.toFixed(3)).join(',') + '|' + c.duration + '|' + this.pps;
+    if (kfs.dataset.key !== kfKey) {
+      kfs.dataset.key = kfKey;
+      kfs.innerHTML = '';
+      for (const k of c.keyframes) {
+        if (k.t < -1e-3 || k.t > c.duration + 1e-3) continue;
+        const d = document.createElement('i');
+        d.className = 'kf';
+        d.style.left = this.timeToX(k.t) + 'px';
+        kfs.appendChild(d);
+      }
+    }
     (el.querySelector('.fade.in') as HTMLElement).style.width = this.timeToX(c.fadeIn) + 'px';
     (el.querySelector('.fade.out') as HTMLElement).style.width = this.timeToX(c.fadeOut) + 'px';
     const tIn = el.querySelector('.trans.in') as HTMLElement, tOut = el.querySelector('.trans.out') as HTMLElement;
@@ -223,6 +246,16 @@ export class Timeline {
     tIn.hidden = !(showT && c.transIn && c.transIn.type !== 'none');
     tOut.hidden = !(showT && c.transOut && c.transOut.type !== 'none');
     if (!tIn.hidden) { tIn.style.width = Math.max(10, this.timeToX(c.transIn.duration)) + 'px'; tIn.title = t('trans.' + c.transIn.type) + ' · ' + c.transIn.duration + ' s'; }
+    // a cut between two touching clips gets a marker that opens its transition
+    const junction = el.querySelector('.junction') as HTMLButtonElement;
+    const prev = showT ? this.store.adjacentPrev(c) : null;
+    junction.hidden = !prev;
+    if (prev) {
+      const has = c.transIn && c.transIn.type !== 'none';
+      junction.classList.toggle('set', !!has);
+      junction.textContent = has ? '⧓' : '+';
+      junction.title = has ? t('trans.junction', { name: t('trans.' + c.transIn.type) }) : t('trans.junctionAdd');
+    }
     if (!tOut.hidden) { tOut.style.width = Math.max(10, this.timeToX(c.transOut.duration)) + 'px'; tOut.title = t('trans.' + c.transOut.type) + ' · ' + c.transOut.duration + ' s'; }
     this._renderClipContent(el, c, m, track);
   }
@@ -312,22 +345,90 @@ export class Timeline {
     // project end marker
     const end = this.store.projectDuration();
     if (end > 0) { const x = Math.round(this.timeToX(end)) + 0.5; g.strokeStyle = 'rgba(255,255,255,.5)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+    // the In–Out range: a band along the ruler with brackets at its ends
+    const pm = this.store.programMarks;
+    if (pm.in != null || pm.out != null) {
+      const xa = pm.in != null ? this.timeToX(pm.in) : 0, xb = pm.out != null ? this.timeToX(pm.out) : this.timeToX(Math.max(pm.in ?? 0, end));
+      g.fillStyle = 'rgba(56,189,248,.28)'; g.fillRect(xa, 0, Math.max(1, xb - xa), h);
+      g.strokeStyle = '#38bdf8'; g.lineWidth = 2;
+      if (pm.in != null) { g.beginPath(); g.moveTo(xa + 4, 1); g.lineTo(xa + 1, 1); g.lineTo(xa + 1, h - 1); g.lineTo(xa + 4, h - 1); g.stroke(); }
+      if (pm.out != null) { g.beginPath(); g.moveTo(xb - 4, 1); g.lineTo(xb - 1, 1); g.lineTo(xb - 1, h - 1); g.lineTo(xb - 4, h - 1); g.stroke(); }
+      g.lineWidth = 1;
+    }
+    // markers: a coloured flag, a bar for a ranged one, the name beside it when there is room
+    const sel = this.store.selection.markerId;
+    const ms = this.store.sortedMarkers();
+    ms.forEach((m, i) => {
+      const x = Math.round(this.timeToX(m.time)) + 0.5;
+      if (m.duration > 0) { g.fillStyle = m.color + '55'; g.fillRect(x, h - 9, Math.max(2, this.timeToX(m.duration)), 7); }
+      g.fillStyle = m.color;
+      g.beginPath(); g.moveTo(x - 5, h - 14); g.lineTo(x + 5, h - 14); g.lineTo(x + 5, h - 7); g.lineTo(x, h - 2); g.lineTo(x - 5, h - 7); g.closePath(); g.fill();
+      if (m.id === sel) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke(); g.lineWidth = 1; }
+      const next = ms[i + 1];
+      const room = (next ? this.timeToX(next.time) : width) - x - 10;
+      if (m.name && room > 30) {
+        g.font = '10px sans-serif';
+        let label = m.name;
+        while (label.length > 1 && g.measureText(label).width > room) label = label.slice(0, -1);
+        // on a dark plate, so the name reads over the ruler's own numbers
+        const tw = g.measureText(label).width;
+        g.fillStyle = 'rgba(20,20,24,.92)'; g.fillRect(x + 6, h - 16, tw + 4, 12);
+        g.fillStyle = 'rgba(255,255,255,.9)'; g.fillText(label, x + 8, h - 15);
+      }
+    });
+  }
+  /** The timeline's In–Out range, shaded over the tracks. */
+  _drawRange() {
+    const { in: a, out: b } = this.store.programMarks;
+    let el = this.els.lanesInner.querySelector(':scope > .tl-range') as HTMLElement | null;
+    if (a == null && b == null) { if (el) el.hidden = true; return; }
+    if (!el) { el = document.createElement('div'); el.className = 'tl-range'; el.id = 'tlRange'; this.els.lanesInner.appendChild(el); }
+    el.hidden = false;
+    const from = a ?? 0, to = b ?? Math.max(from, this.store.projectDuration());
+    el.style.left = this.timeToX(from) + 'px';
+    el.style.width = Math.max(2, this.timeToX(to - from)) + 'px';
+    el.classList.toggle('open-start', a == null);
+    el.classList.toggle('open-end', b == null);
+  }
+  /** The marker drawn under a ruler x position (content pixels), if any. */
+  markerAtX(x: number) {
+    let best: Marker | null = null, bd = 7;
+    for (const m of this.store.project.markers) { const d = Math.abs(this.timeToX(m.time) - x); if (d < bd) { bd = d; best = m; } }
+    return best;
   }
   _positionPlayhead(tm: number, autoScroll: boolean) {
     const { body, playhead } = this.els;
-    const x = HEADER_W + this.timeToX(tm);
+    const hw = this.headerW();
+    const x = hw + this.timeToX(tm);
     playhead.style.left = x + 'px';
     playhead.style.height = Math.max(body.scrollHeight, body.clientHeight) + 'px';
+    // scrolled under the sticky track headers, the grip must not swallow clicks meant for them
+    playhead.classList.toggle('under-header', x < body.scrollLeft + hw);
     if (autoScroll && this.player.playing) {
-      const visL = body.scrollLeft + HEADER_W, visR = body.scrollLeft + body.clientWidth;
-      if (x > visR - 20 || x < visL) body.scrollLeft = Math.max(0, x - HEADER_W - 40);
+      const visL = body.scrollLeft + hw, visR = body.scrollLeft + body.clientWidth;
+      if (x > visR - 20 || x < visL) body.scrollLeft = Math.max(0, x - hw - 40);
     }
   }
 
   // ---------- interactions ----------
   _bind() {
     const { rulerWrap, body } = this.els;
-    rulerWrap.addEventListener('pointerdown', (e) => { if (e.button === 0) this._scrubStart(e); });
+    rulerWrap.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      // a marker's flag selects the marker and puts the playhead on it
+      const m = this.markerAtX(e.clientX - rulerWrap.getBoundingClientRect().left);
+      if (m) { e.preventDefault(); if (this.player.playing) this.player.pause(); this.player.seek(m.time); this.store.selectMarker(m.id); return; }
+      if (this.store.selection.markerId) this.store.selectMarker(null);
+      this._scrubStart(e);
+    });
+    body.addEventListener('scroll', () => this._positionPlayhead(this.player.currentTime, false), { passive: true });
+    // the playhead itself is a handle: grabbing it scrubs, and never starts a clip drag or a pan underneath
+    const grip = this.els.playhead.querySelector('.tl-playhead-hit') as HTMLElement | null;
+    grip?.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      this._scrubStart(e, true);
+    });
     body.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
@@ -338,18 +439,40 @@ export class Timeline {
       }
     }, { passive: false });
   }
-  _scrubStart(e: PointerEvent) {
+  _scrubStart(e: PointerEvent, fromHandle = false) {
     const target = e.currentTarget as HTMLElement;
-    const move = (ev: PointerEvent) => { this.player.seek(this.timeFromClientX(ev.clientX)); };
-    const up = () => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', up); };
+    const body = this.els.body;
+    let lastX = e.clientX, edgeTimer = 0;
+    // dragging past the visible edge scrolls the timeline a little at a time, instead of the view jumping
+    const edgeScroll = () => {
+      edgeTimer = 0;
+      const r = body.getBoundingClientRect(), left = r.left + this.headerW();
+      const d = lastX < left + 24 ? -1 : lastX > r.right - 24 ? 1 : 0;
+      if (!d) return;
+      body.scrollLeft = Math.max(0, body.scrollLeft + d * 14);
+      this.player.seek(this.timeFromClientX(Math.min(Math.max(lastX, left), r.right)));
+      edgeTimer = requestAnimationFrame(edgeScroll);
+    };
+    const move = (ev: PointerEvent) => {
+      lastX = ev.clientX;
+      const r = body.getBoundingClientRect(), left = r.left + this.headerW();
+      this.player.seek(Math.max(0, this.timeFromClientX(Math.min(Math.max(ev.clientX, left), r.right))));
+      if (!edgeTimer) edgeTimer = requestAnimationFrame(edgeScroll);
+    };
+    const up = () => {
+      cancelAnimationFrame(edgeTimer); edgeTimer = 0;
+      this.els.playhead.classList.remove('grabbed');
+      target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', up);
+    };
     target.setPointerCapture(e.pointerId);
     target.addEventListener('pointermove', move); target.addEventListener('pointerup', up); target.addEventListener('pointercancel', up);
+    if (fromHandle) this.els.playhead.classList.add('grabbed');
     if (this.player.playing) this.player.pause();
-    move(e);
+    if (!fromHandle) move(e); // grabbing the handle keeps the playhead where it is until the pointer moves
   }
 
   _snapPoints(excludeIds: string[]) {
-    const pts = [0, this.player.currentTime];
+    const pts = [0, this.player.currentTime, ...this.store.project.markers.map((m) => m.time)];
     for (const c of this.store.project.clips) if (!excludeIds.includes(c.id)) pts.push(c.start, c.start + c.duration);
     return pts;
   }

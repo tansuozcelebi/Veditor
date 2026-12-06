@@ -1,21 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { EditorProvider, useEditor, useI18n, type EditorContextValue, type EditorSession } from '../hooks/useEditor';
 import { TopBar } from './TopBar';
 import { useImportFiles } from '../hooks/useImportFiles';
-import { EditorDock, LayoutMenu, type DockHandle, type DockPanelProps } from './EditorDock';
+import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPanelProps, type MobileTab } from './EditorDock';
 import { ExportDialog } from './ExportDialog';
 import { RecordDialog } from './RecordDialog';
 import { OpenProjectDialog } from './OpenProjectDialog';
-import { TEXT_DEFAULT_DURATION, formatTime, uid } from '../engine/state';
+import { IMAGE_DEFAULT_DURATION, TEXT_DEFAULT_DURATION, formatTime, uid } from '../engine/state';
 import { supportedFormats } from '../engine/exporter';
 import { loadFFmpeg, runFFmpeg, transcodeToPlayable } from '../engine/transcode';
 import { chooseFormat, playableFormats, probeServer, resetServerProbe, setServerToken, transcodeOnServer } from '../engine/serverTranscode';
 import { cspViolations, isLocalMediaBlock, onCspViolation } from '../engine/csp';
 import { diagnostics, log, logDiagnostics } from '../engine/diagnostics';
 import type { Timeline } from '../engine/timeline';
+import { parseCaptions } from '../engine/captions';
+import { buildAudioFx } from '../engine/audiofx';
+import { autosaveEnabled } from '../engine/autosave';
+import { AutosaveIndicator, RestoreBanner } from './AutosaveUI';
 import type { Clip, ExportResult, MediaItem, ProjectFile, Track } from '../engine/types';
 import { cn } from '@/lib/utils';
 import '../editor.css';
@@ -39,6 +43,16 @@ export interface VideoEditorProps {
   session?: EditorSession;
 }
 
+/** Below this width the docked panels give way to the phone layout (preview on top, the rest as tabs). */
+const PHONE_QUERY = '(max-width: 900px)';
+function usePhoneLayout() {
+  return useSyncExternalStore(
+    (cb) => { const mq = window.matchMedia(PHONE_QUERY); mq.addEventListener('change', cb); return () => mq.removeEventListener('change', cb); },
+    () => window.matchMedia(PHONE_QUERY).matches,
+    () => false,
+  );
+}
+
 /** Multi-track video editor. Self-contained: mount it anywhere (a route, a tab, a dialog) inside a shadcn/Tailwind app. */
 export function VideoEditor(props: VideoEditorProps) {
   return (
@@ -58,6 +72,8 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
   const importFiles = useImportFiles();
   const timelineRef = useRef<Timeline | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const phone = usePhoneLayout();
+  const [mobileTab, setMobileTab] = useState<MobileTab>('timeline');
   const [recordOpen, setRecordOpen] = useState(false);
   const [projectData, setProjectData] = useState<ProjectFile | null>(null);
   const [libSelected, setLibSelected] = useState<string | null>(null);
@@ -95,6 +111,17 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     return clip;
   }, [store, player, t]);
 
+  /** A magnifying lens over the layers below it, at the playhead, on a free video track above them. */
+  const addMagnifierClip = useCallback((time: number = player.currentTime): Clip => {
+    const dur = TEXT_DEFAULT_DURATION;
+    let track = store.project.tracks.find((tr) => tr.kind === 'video' && !tr.locked && store.isFree(tr.id, time, dur));
+    if (!track) track = store.addTrack('video');
+    const clip = store.addClip({ kind: 'magnifier', trackId: track.id, name: t('mag.name'), start: Math.max(0, time), duration: dur, transIn: { type: 'zoom', duration: 0.3 }, transOut: { type: 'fade', duration: 0.3 } });
+    store.selectClips([clip.id]);
+    toast.success(t('mag.added'));
+    return clip;
+  }, [store, player, t]);
+
   const splitSelected = useCallback(() => {
     const clips = store.selectedClips(); const tm = player.currentTime; let did = false;
     for (const c of clips) if (store.splitClipAt(c.id, tm)) did = true;
@@ -108,6 +135,96 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     const ids = [...store.selection.clipIds].filter((id) => !store.getTrack(store.getClip(id)?.trackId)?.locked);
     if (ids.length) store.removeClips(ids);
   }, [store]);
+  /** Delete that closes the hole: what follows on each track moves left (Shift+Delete). */
+  const rippleDeleteSelected = useCallback(() => {
+    if (!store.rippleDelete([...store.selection.clipIds])) toast.info(t('edit.nothingSelected'));
+  }, [store, t]);
+  /** Closes the empty stretch under the playhead on the selected clip's track, or on every track. */
+  const closeGap = useCallback(() => {
+    const tm = player.currentTime;
+    const sel = store.selectedClips()[0];
+    const tracks = sel ? [sel.trackId!] : store.project.tracks.map((tr) => tr.id);
+    // a selected clip closes the gap in front of it
+    if (!store.closeGap(tracks, sel ? Math.max(0, sel.start - 1e-3) : tm)) toast.info(t('edit.noGap'));
+  }, [store, player, t]);
+  /** Ripple trim to the playhead: Q cuts what is before it, W what is after it. */
+  const rippleTrim = useCallback((side: 'start' | 'end') => {
+    const tm = player.currentTime;
+    const sel = store.selectedClips().filter((c) => tm > c.start && tm < c.start + c.duration);
+    const ids = (sel.length ? sel : store.project.clips.filter((c) => tm > c.start && tm < c.start + c.duration)).map((c) => c.id);
+    if (!store.rippleTrim(ids, tm, side)) return;
+    if (side === 'start') { const c = store.getClip(ids[0]); if (c) player.seek(c.start); }
+  }, [store, player]);
+  /** Add edit (Ctrl+K): a cut at the playhead through every unlocked track. */
+  const addEditAll = useCallback(() => {
+    const tm = player.currentTime;
+    const under = store.project.clips.filter((c) => tm > c.start + 0.01 && tm < c.start + c.duration - 0.01 && !store.getTrack(c.trackId)?.locked);
+    for (const c of under) store.splitClipAt(c.id, tm);
+  }, [store, player]);
+  /** Subtitles from an SRT / WebVTT file: a caption track on top, one subtitle-styled text clip per cue. */
+  const importCaptions = useCallback(async (file: File) => {
+    let cues;
+    try { cues = parseCaptions(await file.text()); } catch { cues = []; }
+    if (!cues.length) { toast.error(t('cc.importEmpty', { name: file.name })); return null; }
+    store.pushHistory();
+    const track = store.addTrack('video', `${t('cc.track')} – ${file.name.replace(/\.(srt|vtt)$/i, '')}`, { silent: true });
+    for (const q of cues) {
+      store.addClip({
+        kind: 'text', trackId: track.id, name: q.text.split('\n')[0], text: q.text, start: q.start, duration: Math.max(0.1, q.end - q.start),
+        fontSize: 5, y: 38, bold: false, shadow: false, bgEnabled: true, bgColor: '#000000', bgOpacity: 0.6, fontFamily: 'Arial',
+        transIn: { type: 'none', duration: 0.2 }, transOut: { type: 'none', duration: 0.2 },
+      }, { silent: true });
+    }
+    store.changed('captions');
+    store.selectTrack(track.id);
+    toast.success(t('cc.imported', { n: cues.length }));
+    return track;
+  }, [store, t]);
+
+  /**
+   * Three-point editing: the source range (its In / Out, or all of it) goes onto the target track at
+   * the timeline's In (or the playhead). With both timeline marks set, their length decides the
+   * duration. Insert (,) pushes what follows along; overwrite (.) replaces it.
+   */
+  const threePoint = useCallback((mode: 'insert' | 'overwrite', mediaId: string | null = libSelected) => {
+    const m = mediaId ? store.media.get(mediaId) : null;
+    if (!m) { toast.error(t('tp.noSource')); return null; }
+    const marks = store.sourceMarks.get(m.id);
+    const pm = store.programMarks;
+    const srcIn = Math.max(0, marks?.in ?? 0);
+    const srcOut = marks?.out ?? (m.kind === 'image' ? srcIn + IMAGE_DEFAULT_DURATION : m.duration);
+    let dur = pm.in != null && pm.out != null ? pm.out - pm.in : srcOut - srcIn;
+    if (m.kind !== 'image') dur = Math.min(dur, m.duration - srcIn);
+    if (!(dur > 0.04)) { toast.error(t('tp.emptyRange')); return null; }
+    const at = pm.in ?? player.currentTime;
+    const sel = store.selection.trackId ? store.getTrack(store.selection.trackId) : store.getTrack(store.selectedClips()[0]?.trackId);
+    let track = sel && !sel.locked && store.canPlaceKind(m.kind, sel.kind) ? sel : store.project.tracks.find((tr) => !tr.locked && store.canPlaceKind(m.kind, tr.kind)) ?? null;
+    if (!track) track = store.addTrack(m.kind === 'audio' ? 'audio' : 'video');
+    const clip = store.placeEdit({ trackId: track.id, mediaId: m.id, name: m.name, offset: m.kind === 'image' ? 0 : srcIn, duration: dur }, at, mode);
+    store.clearMarks('program');
+    store.selectClips([clip.id]);
+    player.seek(at + dur);
+    return clip;
+  }, [store, player, t, libSelected]);
+  /** Lift (;) or extract (') the timeline's In–Out range. */
+  const liftExtract = useCallback((ripple: boolean) => {
+    const pm = store.programMarks;
+    if (pm.in == null || pm.out == null) { toast.error(t('tp.needProgramRange')); return; }
+    if (store.removeRange(pm.in, pm.out, ripple)) { player.seek(pm.in); store.clearMarks('program'); }
+  }, [store, player, t]);
+  /** I / O: on the source monitor's media at its own time, or on the timeline at the playhead. */
+  const markInOut = useCallback((which: 'in' | 'out') => {
+    const v = document.getElementById('sourceVideo') as HTMLVideoElement | null;
+    if (store.activeMonitor === 'source' && libSelected && store.media.has(libSelected)) store.setSourceMark(libSelected, which, v ? v.currentTime : 0);
+    else store.setProgramMark(which, player.currentTime);
+  }, [store, player, libSelected]);
+
+  const addMarker = useCallback(() => {
+    const m = store.addMarker(player.currentTime);
+    toast.success(t('marker.added', { name: m.name }));
+  }, [store, player, t]);
+  const gotoMarker = useCallback((dir: 1 | -1) => { const m = store.adjacentMarker(player.currentTime, dir); if (m) { player.seek(m.time); store.selectMarker(m.id); } }, [store, player]);
+
   const duplicateSelected = useCallback(() => { for (const c of store.selectedClips()) { const d = store.duplicateClip(c.id); if (d) store.selectClips([d.id]); } }, [store]);
   const detachAudioSelected = useCallback(() => {
     const c = store.selectedClips()[0];
@@ -170,6 +287,15 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     });
   }, [store]);
 
+  // ---------- playback problems ----------
+  // When play does nothing visible (an empty timeline, a browser holding back sound or autoplay, a
+  // clip still loading), say why instead of leaving the user to press the button again.
+  useEffect(() => player.on('warn', (w: { code: string; name?: string }) => {
+    const msg = t('play.warn.' + w.code, { name: w.name ?? '' });
+    if (w.code === 'empty' || w.code === 'loading') toast.info(msg, { id: 'play-' + w.code });
+    else toast.warning(msg, { id: 'play-' + w.code, duration: 8000 });
+  }), [player, t]);
+
   // ---------- environment report ----------
   // Imports happen entirely in the browser, so the console is where a failure can be understood:
   // print what this browser can decode and whether the page allows local files at all.
@@ -207,36 +333,108 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
       else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); store.selectClips(store.project.clips.map((c) => c.id)); }
       else if (e.key === 's' || e.key === 'S') { e.preventDefault(); splitSelected(); }
       else if (e.key === 't' || e.key === 'T') { e.preventDefault(); addTextClip(); }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && e.shiftKey) { e.preventDefault(); rippleDeleteSelected(); }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && store.selection.markerId && !store.selection.clipIds.size) { e.preventDefault(); store.removeMarker(store.selection.markerId); }
       else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+      else if (ctrl && e.key.toLowerCase() === 'k') { e.preventDefault(); addEditAll(); }
+      else if (!ctrl && (e.key === 'q' || e.key === 'Q')) { e.preventDefault(); rippleTrim('start'); }
+      else if (!ctrl && (e.key === 'w' || e.key === 'W')) { e.preventDefault(); rippleTrim('end'); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); if (e.shiftKey) player.seek(player.currentTime - 1); else player.stepFrame(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); if (e.shiftKey) player.seek(player.currentTime + 1); else player.stepFrame(1); }
       else if (e.key === 'Home') { e.preventDefault(); player.seek(0); }
       else if (e.key === 'End') { e.preventDefault(); player.seek(player.duration); }
+      else if ((e.key === 'i' || e.key === 'I') && !ctrl) { e.preventDefault(); markInOut('in'); }
+      else if ((e.key === 'o' || e.key === 'O') && !ctrl) { e.preventDefault(); markInOut('out'); }
+      else if (e.key === ',' && !ctrl) { e.preventDefault(); threePoint('insert'); }
+      else if (e.key === '.' && !ctrl) { e.preventDefault(); threePoint('overwrite'); }
+      else if (e.key === ';' && !ctrl) { e.preventDefault(); liftExtract(false); }
+      else if (e.key === "'" && !ctrl) { e.preventDefault(); liftExtract(true); }
+      else if ((e.key === 'x' || e.key === 'X') && e.altKey) { e.preventDefault(); store.clearMarks(store.activeMonitor, libSelected); }
       else if (e.key === 'j' || e.key === 'J') player.seek(player.currentTime - 5);
       else if (e.key === 'l' || e.key === 'L') player.seek(player.currentTime + 5);
       else if (e.key === 'k' || e.key === 'K') player.pause();
       else if (e.key === '+' || e.key === '=') tl?.zoomBy(1.3, player.currentTime);
       else if (e.key === '-' || e.key === '_') tl?.zoomBy(1 / 1.3, player.currentTime);
       else if (e.key === 'Escape') store.clearSelection();
-      else if (e.key === 'm' || e.key === 'M') for (const c of store.selectedClips()) store.updateClip(c.id, { muted: !c.muted });
+      else if ((e.key === 'm' || e.key === 'M') && ctrl && e.shiftKey) { e.preventDefault(); gotoMarker(-1); }
+      else if ((e.key === 'm' || e.key === 'M') && e.shiftKey) { e.preventDefault(); gotoMarker(1); }
+      else if ((e.key === 'm' || e.key === 'M') && e.altKey) for (const c of store.selectedClips()) store.updateClip(c.id, { muted: !c.muted });
+      else if ((e.key === 'm' || e.key === 'M') && !ctrl) { e.preventDefault(); addMarker(); }
     };
     document.addEventListener('keydown', onKey);
-    const onUnload = (e: BeforeUnloadEvent) => { if (store.dirty && store.project.clips.length) { e.preventDefault(); } };
+    // with auto-save on, the work is already (or about to be) in this browser: save now and let the page go
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (ctx.autosave.isArmed && autosaveEnabled()) { void ctx.autosave.flush(); return; }
+      if (store.dirty && store.project.clips.length) { e.preventDefault(); }
+    };
     window.addEventListener('beforeunload', onUnload);
     return () => { document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', onUnload); };
-  }, [store, player, splitSelected, deleteSelected, duplicateSelected, saveProject, addTextClip]);
+  }, [store, player, ctx, splitSelected, deleteSelected, duplicateSelected, saveProject, addTextClip, rippleDeleteSelected, rippleTrim, addEditAll, addMarker, gotoMarker, markInOut, threePoint, liftExtract, libSelected]);
+
+  // a tab that goes to the background may be closed without warning: save it now
+  useEffect(() => {
+    const hide = () => { if (document.visibilityState === 'hidden') void ctx.autosave.flush(); };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [ctx]);
+
+  // I / O and the edit keys follow the monitor that was used last
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest?.('#sourcePanel')) store.setActiveMonitor('source');
+      else if (el?.closest?.('#previewPanel, #timelinePanel')) store.setActiveMonitor('program');
+    };
+    window.addEventListener('pointerdown', down, true);
+    return () => window.removeEventListener('pointerdown', down, true);
+  }, [store]);
 
   // ---------- project load: reset view ----------
   useEffect(() => store.on('change', (ev?: { reason?: string }) => { if (ev?.reason === 'load') { player.render(player.currentTime); timelineRef.current?.zoomFit(); } }), [store, player]);
 
   // ---------- debug / test handle ----------
   useEffect(() => {
-    (window as any).veditor = { store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
+    (window as any).veditor = { audioFx: { build: buildAudioFx }, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
     log('debug handle ready – window.veditor (diagnostics(), store, player, importFiles …)');
     return () => { delete (window as any).veditor; };
-  }, [store, player, exporter, dock, addMediaToTimeline, addTextClip, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
+  }, [store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
 
-  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip() };
+  /** Brings the properties panel into view – reopening it if it was closed, switching tabs on a phone. */
+  const openInspector = () => {
+    if (phone) { setMobileTab('inspector'); return; }
+    if (!dock) return;
+    if (!dock.isOpen('inspector')) dock.toggle('inspector');
+    dock.api.getPanel('inspector')?.api.setActive();
+  };
+  // Selecting a picture or text layer on the timeline brings its properties into view: the panel is
+  // reopened if it was closed, or brought to the front if it sits behind another tab. On a phone the
+  // panels are tabs and the timeline must stay usable, so nothing switches there. While a pointer is
+  // down (a clip being dragged) the layout is left alone until it is released.
+  useEffect(() => {
+    if (phone || !dock) return;
+    let pointerDown = false, pending = false;
+    const reveal = () => {
+      pending = false;
+      const sel = store.selectedClips();
+      if (sel.length !== 1) return;
+      const c = sel[0];
+      const track = store.getTrack(c.trackId);
+      const visual = c.kind !== 'media' || (track?.kind === 'video' && !!c.mediaId && store.media.get(c.mediaId)?.kind !== 'audio');
+      if (!visual) return;
+      if (!dock.isOpen('inspector')) { dock.toggle('inspector'); return; }
+      const panel = dock.api.getPanel('inspector');
+      if (panel && !panel.api.isVisible) panel.api.setActive();
+    };
+    const off = store.on('selection', () => { if (pointerDown) pending = true; else reveal(); });
+    const down = () => { pointerDown = true; };
+    const up = () => { pointerDown = false; if (pending) setTimeout(reveal, 0); };
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    return () => { off(); window.removeEventListener('pointerdown', down, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); };
+  }, [phone, dock, store]);
+
+  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, lift: () => liftExtract(false), extract: () => liftExtract(true) };
 
   // Every panel is a dockable panel: it can be dragged to another edge, stacked into tabs, resized,
   // closed and reopened. The arrangement is remembered, and the top bar can put it back.
@@ -248,9 +446,9 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
       onDragStart: (m) => timelineRef.current?.setDraggingMediaKind(m.kind),
       onRemove: removeMedia,
     },
-    preview: { recording: recordOpen },
+    preview: { recording: recordOpen, onOpenInspector: openInspector },
     inspector: { actions },
-    source: { mediaId: libSelected, onSelect: setLibSelected, onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); } },
+    source: { mediaId: libSelected, onSelect: setLibSelected, onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); }, onInsert: (id) => threePoint('insert', id), onOverwrite: (id) => threePoint('overwrite', id) },
     timeline: {
       timelineRef,
       actions: {
@@ -259,14 +457,23 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
         onDropMedia: (mediaId, trackId, time) => addMediaToTimeline(mediaId, { trackId, time }),
         onDropFiles: async (files, trackId, time) => { const added = await importFiles(files); let tm = time; for (const m of added) { const c = addMediaToTimeline(m.id, { trackId, time: tm, quiet: true }); if (c) tm = c.start + c.duration; } },
         revealMedia: (id) => setLibSelected(id),
+        junction: (id) => {
+          const c = store.getClip(id);
+          if (c && c.transIn.type === 'none') store.updateClip(id, { transIn: { type: 'fade', duration: Math.min(0.5, c.duration / 2) } });
+          openInspector();
+          setTimeout(() => document.getElementById('transitionSection')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
+        },
       },
     },
   };
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={<LayoutMenu dock={dock} />} />
-      <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />
+      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} />
+      <RestoreBanner />
+      {phone
+        ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
+        : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} onExported={onExport} />
       <RecordDialog open={recordOpen} onOpenChange={setRecordOpen} onRecorded={onRecorded} />
       <OpenProjectDialog data={projectData} onOpenChange={(o) => { if (!o) setProjectData(null); }} />

@@ -2,16 +2,19 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { Store } from '../engine/state';
 import { Player } from '../engine/player';
 import { Exporter } from '../engine/exporter';
+import { Autosaver } from '../engine/autosave';
 import { getLang, onLangChange, setLang, t, type Lang } from '../engine/i18n';
 
 export interface EditorContextValue {
   store: Store;
   player: Player;
   exporter: Exporter;
+  /** Saves the project to this browser while it is edited, and brings it back after a reload. */
+  autosave: Autosaver;
   canvas: HTMLCanvasElement;
   host: HTMLElement;
   /** Non-project UI state that should survive an unmount (e.g. leaving the editor's route). */
-  ui: { timelinePps: number | null; timelineScrollLeft: number };
+  ui: { timelinePps: number | null; timelineScrollLeft: number; restoreChecked: boolean };
 }
 
 /**
@@ -30,7 +33,8 @@ export function createEditorSession(): EditorSession {
   host.setAttribute('aria-hidden', 'true');
   const player = new Player(store, canvas, host);
   const exporter = new Exporter(player, store);
-  return { store, player, exporter, canvas, host, ui: { timelinePps: null, timelineScrollLeft: 0 } };
+  const autosave = new Autosaver(store);
+  return { store, player, exporter, autosave, canvas, host, ui: { timelinePps: null, timelineScrollLeft: 0, restoreChecked: false } };
 }
 
 let defaultSession: EditorSession | null = null;
@@ -41,7 +45,7 @@ export function getDefaultEditorSession(): EditorSession {
 }
 /** Drop the shared default session (e.g. on host logout) so the next mount starts with an empty project. */
 export function resetDefaultEditorSession() {
-  if (defaultSession) { defaultSession.player.destroy(); for (const id of [...defaultSession.store.media.keys()]) defaultSession.store.removeMedia(id); }
+  if (defaultSession) { defaultSession.autosave.destroy(); defaultSession.player.destroy(); for (const id of [...defaultSession.store.media.keys()]) defaultSession.store.removeMedia(id); }
   defaultSession = null;
 }
 

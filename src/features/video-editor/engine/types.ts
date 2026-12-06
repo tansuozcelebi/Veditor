@@ -1,17 +1,73 @@
 // ===================== Shared engine types =====================
 export type TrackKind = 'video' | 'audio';
 export type MediaKind = 'video' | 'audio' | 'image';
-export type ClipKind = 'media' | 'text';
-export type PlacementKind = MediaKind | 'text';
-export type TransitionType = 'none' | 'fade' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down' | 'zoom' | 'wipe-left' | 'wipe-right' | 'blur';
+export type ClipKind = 'media' | 'text' | 'magnifier';
+export type PlacementKind = MediaKind | 'text' | 'magnifier';
+export type TransitionType =
+  | 'none' | 'fade' | 'fade-black' | 'fade-white'
+  | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down'
+  | 'push-left' | 'push-right' | 'push-up' | 'push-down' | 'reveal-left' | 'reveal-right'
+  | 'wipe-left' | 'wipe-right' | 'wipe-up' | 'wipe-down' | 'barn-h' | 'barn-v'
+  | 'iris' | 'diamond' | 'clock' | 'blinds-h' | 'blinds-v'
+  | 'zoom' | 'zoom-out' | 'cross-zoom' | 'spin' | 'flip' | 'blur' | 'pixelate';
 export type FitMode = 'contain' | 'cover' | 'stretch';
 export type TextAlign = 'left' | 'center' | 'right';
+export type BlendMode =
+  | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'
+  | 'hard-light' | 'soft-light' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity';
+export type KeyframeEase = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'hold';
+export type MagnifierShape = 'circle' | 'rounded' | 'rect';
+
+/**
+ * Colour grade of a picture layer, after the Lumetri-style grading panel of FilmCraft
+ * (github.com/storytold/filmcraft, MIT/Apache-2.0): Basic Correction, Creative and Vignette, each with
+ * its own on/off switch. Sliders are in the panel's units (mostly −100…100, exposure in stops).
+ */
+export interface Grade {
+  basicOn: boolean; temperature: number; tint: number; exposure: number; contrast: number;
+  highlights: number; shadows: number; whites: number; blacks: number; saturation: number;
+  creativeOn: boolean; vibrance: number; fadedFilm: number; creativeSat: number; shadowTint: string; highlightTint: string;
+  vignetteOn: boolean; vignetteAmount: number; vignetteMidpoint: number; vignetteRoundness: number; vignetteFeather: number;
+  /** RGB curves: a master curve on all channels, then one per channel; points are [input, output] in 0…1. */
+  curvesOn: boolean; curves: Curves;
+}
+
+export type CurvePoint = [number, number];
+export interface Curves { luma: CurvePoint[]; red: CurvePoint[]; green: CurvePoint[]; blue: CurvePoint[] }
+
+/**
+ * Audio effects of a clip, after FilmCraft's clip effects: filters, a three-band EQ, a compressor,
+ * echo, reverb and pan. Neutral values (0 Hz filters, 0 dB bands, 0 mixes) leave the sound untouched.
+ */
+export interface AudioFx {
+  /** High-pass / low-pass corner in Hz; 0 = off. */
+  highPass: number; lowPass: number;
+  /** Shelf at 120 Hz, a bell at `eqMidFreq`, shelf at 8 kHz; gains in dB. */
+  eqLow: number; eqMid: number; eqMidFreq: number; eqHigh: number;
+  compOn: boolean; compThreshold: number; compRatio: number; compAttack: number; compRelease: number; compMakeup: number;
+  /** Echo: time in seconds, feedback 0…0.9, mix 0…1. */
+  delayTime: number; delayFeedback: number; delayMix: number;
+  /** Reverb: decay in seconds, mix 0…1. */
+  reverbDecay: number; reverbMix: number;
+  /** −1 (left) … 1 (right). */
+  pan: number;
+}
+
+/** A named point (or range) on the timeline. */
+export interface Marker { id: string; time: number; duration: number; name: string; color: string; comment: string }
+
+/** The properties a keyframe animates, with their value at one moment. */
+export interface KeyframeValues { x: number; y: number; scale: number; rotation: number; opacity: number }
+/** `t` is seconds from the clip's start; `ease` shapes the way to the next keyframe. */
+export interface Keyframe extends KeyframeValues { t: number; ease: KeyframeEase }
 
 export interface Transition { type: TransitionType; duration: number }
 
 export interface Track {
   id: string; kind: TrackKind; name: string;
   muted: boolean; solo: boolean; locked: boolean; hidden: boolean; volume: number;
+  /** Opacity of the whole layer (video tracks), multiplied with each clip's own opacity. */
+  opacity: number;
 }
 
 export interface Clip {
@@ -22,11 +78,34 @@ export interface Clip {
   transIn: Transition; transOut: Transition;
   text: string; fontFamily: string; fontSize: number; color: string; bold: boolean; italic: boolean; align: TextAlign;
   bgEnabled: boolean; bgColor: string; bgOpacity: number; outlineColor: string; outlineWidth: number; shadow: boolean; lineHeight: number;
+  /** Text shadow: colour, opacity, blur and offset (blur/offsets in % of the font size). */
+  shadowColor: string; shadowOpacity: number; shadowBlur: number; shadowX: number; shadowY: number;
+  /** Mirror image of the text below it: opacity at the top, gap and fade length (in % of the text block height). */
+  reflection: boolean; reflectionOpacity: number; reflectionGap: number; reflectionLength: number;
+  letterSpacing: number;
+  /** Rotation around the layer's centre, in degrees (clockwise). */
+  rotation: number;
+  /** Crop: how much of the source is cut away on each side, in % of the source width/height. */
+  cropL: number; cropT: number; cropR: number; cropB: number;
+  flipH: boolean; flipV: boolean;
+  /** How the layer mixes with the layers below it. */
+  blendMode: BlendMode;
+  /** Colour adjustments in %, hue in degrees, blur in % of the frame height (×10). */
+  brightness: number; contrast: number; saturation: number; hue: number; blur: number; sepia: number; grayscale: number;
+  /** Animation of position/scale/rotation/opacity; empty = the plain values above apply. */
+  keyframes: Keyframe[];
+  /** Magnifier layer: zoom factor, lens radius (% of frame height), shape, border and shadow. */
+  magZoom: number; magSize: number; magShape: MagnifierShape; magBorderColor: string; magBorderWidth: number; magShadow: boolean;
+  /** Colour grade (picture layers). */
+  grade: Grade;
+  /** Audio effects (clips with sound). */
+  audioFx: AudioFx;
 }
 
 export interface Project {
   name: string; width: number; height: number; fps: number; background: string;
   tracks: Track[]; clips: Clip[];
+  markers: Marker[];
 }
 
 export interface Thumbnail { time: number; url: string }
