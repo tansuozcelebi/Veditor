@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { Plus, Upload } from 'lucide-react';
+import { ArrowDownToLine, ArrowRightToLine, Plus, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 import { useImportFiles } from '../hooks/useImportFiles';
 import { ACCEPT_ATTRIBUTE } from '../engine/media';
-import { formatDurationShort } from '../engine/state';
+import { formatDurationShort, formatTime } from '../engine/state';
 import { cn } from '@/lib/utils';
 
 /**
@@ -14,14 +14,17 @@ import { cn } from '@/lib/utils';
  * be watched before it is placed. It never shares the timeline's clock – only one of the two plays
  * at a time, so their audio cannot overlap.
  */
-export function SourcePlayer({ mediaId, onSelect, onAdd }: {
+export function SourcePlayer({ mediaId, onSelect, onAdd, onInsert, onOverwrite }: {
   mediaId: string | null;
   onSelect: (id: string | null) => void;
   onAdd: (mediaId: string) => void;
+  /** Three-point edits of the marked range onto the timeline. */
+  onInsert?: (mediaId: string) => void;
+  onOverwrite?: (mediaId: string) => void;
 }) {
   const { store, player } = useEditor();
   const { t } = useI18n();
-  useStoreEvents(['media']);
+  useStoreEvents(['media', 'marks']);
   const importFiles = useImportFiles();
   const mediaRef = useRef<HTMLVideoElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -82,6 +85,7 @@ export function SourcePlayer({ mediaId, onSelect, onAdd }: {
           </div>
         )}
       </div>
+      {m && <MarkBar mediaId={m.id} duration={m.kind === 'image' ? 0 : m.duration} video={mediaRef} onInsert={onInsert} onOverwrite={onOverwrite} />}
       {m && (
         <div className="text-muted-foreground flex items-center gap-2 border-t px-3 py-1.5 text-[11px]">
           <Badge variant="secondary" className="text-[10px] uppercase">{t('kind.' + m.kind)}</Badge>
@@ -91,5 +95,44 @@ export function SourcePlayer({ mediaId, onSelect, onAdd }: {
         </div>
       )}
     </section>
+  );
+}
+
+/** In / Out of the source, shown over its length, with the three-point edit buttons. */
+function MarkBar({ mediaId, duration, video, onInsert, onOverwrite }: {
+  mediaId: string; duration: number; video: React.RefObject<HTMLVideoElement | null>;
+  onInsert?: (id: string) => void; onOverwrite?: (id: string) => void;
+}) {
+  const { store } = useEditor();
+  const { t } = useI18n();
+  const marks = store.sourceMarks.get(mediaId) ?? { in: null, out: null };
+  const mark = (which: 'in' | 'out') => { store.setActiveMonitor('source'); store.setSourceMark(mediaId, which, video.current?.currentTime ?? 0); };
+  const a = marks.in ?? 0, b = marks.out ?? duration;
+  const pct = (v: number) => `${duration ? (v / duration) * 100 : 0}%`;
+  const has = marks.in != null || marks.out != null;
+  return (
+    <div className="flex flex-col gap-1.5 border-t px-3 py-1.5" id="sourceMarks" data-in={marks.in ?? ''} data-out={marks.out ?? ''}>
+      {duration > 0 && (
+        <div className="bg-muted relative h-1.5 rounded" aria-hidden>
+          <div className="absolute inset-y-0 rounded bg-sky-500/70" style={{ left: pct(a), width: pct(Math.max(0, b - a)) }} />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {duration > 0 && (
+          <>
+            <Button id="btnMarkIn" variant="outline" size="xs" title={t('tp.markInHint')} onClick={() => mark('in')}><ArrowRightToLine /> I</Button>
+            <Button id="btnMarkOut" variant="outline" size="xs" title={t('tp.markOutHint')} onClick={() => mark('out')}>O <ArrowRightToLine className="rotate-180" /></Button>
+            <span className="text-muted-foreground font-mono text-[10px] tabular-nums" id="sourceMarkRange">
+              {formatTime(a, { ms: false })}–{formatTime(b, { ms: false })}
+            </span>
+            {has && <Button id="btnMarkClear" variant="ghost" size="icon-xs" title={t('tp.clear')} onClick={() => store.clearMarks('source', mediaId)}><X /></Button>}
+          </>
+        )}
+        <div className="ml-auto flex gap-1">
+          <Button id="btnInsertEdit" variant="outline" size="xs" title={t('tp.insertHint')} disabled={!onInsert} onClick={() => onInsert?.(mediaId)}><ArrowDownToLine /> {t('tp.insert')}</Button>
+          <Button id="btnOverwriteEdit" variant="outline" size="xs" title={t('tp.overwriteHint')} disabled={!onOverwrite} onClick={() => onOverwrite?.(mediaId)}><ArrowDownToLine /> {t('tp.overwrite')}</Button>
+        </div>
+      </div>
+    </div>
   );
 }

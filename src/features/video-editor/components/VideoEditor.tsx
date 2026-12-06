@@ -9,7 +9,7 @@ import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPane
 import { ExportDialog } from './ExportDialog';
 import { RecordDialog } from './RecordDialog';
 import { OpenProjectDialog } from './OpenProjectDialog';
-import { TEXT_DEFAULT_DURATION, formatTime, uid } from '../engine/state';
+import { IMAGE_DEFAULT_DURATION, TEXT_DEFAULT_DURATION, formatTime, uid } from '../engine/state';
 import { supportedFormats } from '../engine/exporter';
 import { loadFFmpeg, runFFmpeg, transcodeToPlayable } from '../engine/transcode';
 import { chooseFormat, playableFormats, probeServer, resetServerProbe, setServerToken, transcodeOnServer } from '../engine/serverTranscode';
@@ -18,6 +18,8 @@ import { diagnostics, log, logDiagnostics } from '../engine/diagnostics';
 import type { Timeline } from '../engine/timeline';
 import { parseCaptions } from '../engine/captions';
 import { buildAudioFx } from '../engine/audiofx';
+import { autosaveEnabled } from '../engine/autosave';
+import { AutosaveIndicator, RestoreBanner } from './AutosaveUI';
 import type { Clip, ExportResult, MediaItem, ProjectFile, Track } from '../engine/types';
 import { cn } from '@/lib/utils';
 import '../editor.css';
@@ -179,6 +181,44 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     return track;
   }, [store, t]);
 
+  /**
+   * Three-point editing: the source range (its In / Out, or all of it) goes onto the target track at
+   * the timeline's In (or the playhead). With both timeline marks set, their length decides the
+   * duration. Insert (,) pushes what follows along; overwrite (.) replaces it.
+   */
+  const threePoint = useCallback((mode: 'insert' | 'overwrite', mediaId: string | null = libSelected) => {
+    const m = mediaId ? store.media.get(mediaId) : null;
+    if (!m) { toast.error(t('tp.noSource')); return null; }
+    const marks = store.sourceMarks.get(m.id);
+    const pm = store.programMarks;
+    const srcIn = Math.max(0, marks?.in ?? 0);
+    const srcOut = marks?.out ?? (m.kind === 'image' ? srcIn + IMAGE_DEFAULT_DURATION : m.duration);
+    let dur = pm.in != null && pm.out != null ? pm.out - pm.in : srcOut - srcIn;
+    if (m.kind !== 'image') dur = Math.min(dur, m.duration - srcIn);
+    if (!(dur > 0.04)) { toast.error(t('tp.emptyRange')); return null; }
+    const at = pm.in ?? player.currentTime;
+    const sel = store.selection.trackId ? store.getTrack(store.selection.trackId) : store.getTrack(store.selectedClips()[0]?.trackId);
+    let track = sel && !sel.locked && store.canPlaceKind(m.kind, sel.kind) ? sel : store.project.tracks.find((tr) => !tr.locked && store.canPlaceKind(m.kind, tr.kind)) ?? null;
+    if (!track) track = store.addTrack(m.kind === 'audio' ? 'audio' : 'video');
+    const clip = store.placeEdit({ trackId: track.id, mediaId: m.id, name: m.name, offset: m.kind === 'image' ? 0 : srcIn, duration: dur }, at, mode);
+    store.clearMarks('program');
+    store.selectClips([clip.id]);
+    player.seek(at + dur);
+    return clip;
+  }, [store, player, t, libSelected]);
+  /** Lift (;) or extract (') the timeline's In–Out range. */
+  const liftExtract = useCallback((ripple: boolean) => {
+    const pm = store.programMarks;
+    if (pm.in == null || pm.out == null) { toast.error(t('tp.needProgramRange')); return; }
+    if (store.removeRange(pm.in, pm.out, ripple)) { player.seek(pm.in); store.clearMarks('program'); }
+  }, [store, player, t]);
+  /** I / O: on the source monitor's media at its own time, or on the timeline at the playhead. */
+  const markInOut = useCallback((which: 'in' | 'out') => {
+    const v = document.getElementById('sourceVideo') as HTMLVideoElement | null;
+    if (store.activeMonitor === 'source' && libSelected && store.media.has(libSelected)) store.setSourceMark(libSelected, which, v ? v.currentTime : 0);
+    else store.setProgramMark(which, player.currentTime);
+  }, [store, player, libSelected]);
+
   const addMarker = useCallback(() => {
     const m = store.addMarker(player.currentTime);
     toast.success(t('marker.added', { name: m.name }));
@@ -303,6 +343,13 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
       else if (e.key === 'ArrowRight') { e.preventDefault(); if (e.shiftKey) player.seek(player.currentTime + 1); else player.stepFrame(1); }
       else if (e.key === 'Home') { e.preventDefault(); player.seek(0); }
       else if (e.key === 'End') { e.preventDefault(); player.seek(player.duration); }
+      else if ((e.key === 'i' || e.key === 'I') && !ctrl) { e.preventDefault(); markInOut('in'); }
+      else if ((e.key === 'o' || e.key === 'O') && !ctrl) { e.preventDefault(); markInOut('out'); }
+      else if (e.key === ',' && !ctrl) { e.preventDefault(); threePoint('insert'); }
+      else if (e.key === '.' && !ctrl) { e.preventDefault(); threePoint('overwrite'); }
+      else if (e.key === ';' && !ctrl) { e.preventDefault(); liftExtract(false); }
+      else if (e.key === "'" && !ctrl) { e.preventDefault(); liftExtract(true); }
+      else if ((e.key === 'x' || e.key === 'X') && e.altKey) { e.preventDefault(); store.clearMarks(store.activeMonitor, libSelected); }
       else if (e.key === 'j' || e.key === 'J') player.seek(player.currentTime - 5);
       else if (e.key === 'l' || e.key === 'L') player.seek(player.currentTime + 5);
       else if (e.key === 'k' || e.key === 'K') player.pause();
@@ -315,20 +362,42 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
       else if ((e.key === 'm' || e.key === 'M') && !ctrl) { e.preventDefault(); addMarker(); }
     };
     document.addEventListener('keydown', onKey);
-    const onUnload = (e: BeforeUnloadEvent) => { if (store.dirty && store.project.clips.length) { e.preventDefault(); } };
+    // with auto-save on, the work is already (or about to be) in this browser: save now and let the page go
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (ctx.autosave.isArmed && autosaveEnabled()) { void ctx.autosave.flush(); return; }
+      if (store.dirty && store.project.clips.length) { e.preventDefault(); }
+    };
     window.addEventListener('beforeunload', onUnload);
     return () => { document.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', onUnload); };
-  }, [store, player, splitSelected, deleteSelected, duplicateSelected, saveProject, addTextClip, rippleDeleteSelected, rippleTrim, addEditAll, addMarker, gotoMarker]);
+  }, [store, player, ctx, splitSelected, deleteSelected, duplicateSelected, saveProject, addTextClip, rippleDeleteSelected, rippleTrim, addEditAll, addMarker, gotoMarker, markInOut, threePoint, liftExtract, libSelected]);
+
+  // a tab that goes to the background may be closed without warning: save it now
+  useEffect(() => {
+    const hide = () => { if (document.visibilityState === 'hidden') void ctx.autosave.flush(); };
+    document.addEventListener('visibilitychange', hide);
+    return () => document.removeEventListener('visibilitychange', hide);
+  }, [ctx]);
+
+  // I / O and the edit keys follow the monitor that was used last
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest?.('#sourcePanel')) store.setActiveMonitor('source');
+      else if (el?.closest?.('#previewPanel, #timelinePanel')) store.setActiveMonitor('program');
+    };
+    window.addEventListener('pointerdown', down, true);
+    return () => window.removeEventListener('pointerdown', down, true);
+  }, [store]);
 
   // ---------- project load: reset view ----------
   useEffect(() => store.on('change', (ev?: { reason?: string }) => { if (ev?.reason === 'load') { player.render(player.currentTime); timelineRef.current?.zoomFit(); } }), [store, player]);
 
   // ---------- debug / test handle ----------
   useEffect(() => {
-    (window as any).veditor = { audioFx: { build: buildAudioFx }, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
+    (window as any).veditor = { audioFx: { build: buildAudioFx }, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
     log('debug handle ready – window.veditor (diagnostics(), store, player, importFiles …)');
     return () => { delete (window as any).veditor; };
-  }, [store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
+  }, [store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
 
   /** Brings the properties panel into view – reopening it if it was closed, switching tabs on a phone. */
   const openInspector = () => {
@@ -365,7 +434,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     return () => { off(); window.removeEventListener('pointerdown', down, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); };
   }, [phone, dock, store]);
 
-  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions };
+  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, lift: () => liftExtract(false), extract: () => liftExtract(true) };
 
   // Every panel is a dockable panel: it can be dragged to another edge, stacked into tabs, resized,
   // closed and reopened. The arrangement is remembered, and the top bar can put it back.
@@ -379,7 +448,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     },
     preview: { recording: recordOpen, onOpenInspector: openInspector },
     inspector: { actions },
-    source: { mediaId: libSelected, onSelect: setLibSelected, onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); } },
+    source: { mediaId: libSelected, onSelect: setLibSelected, onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); }, onInsert: (id) => threePoint('insert', id), onOverwrite: (id) => threePoint('overwrite', id) },
     timeline: {
       timelineRef,
       actions: {
@@ -400,7 +469,8 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} />
+      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} />
+      <RestoreBanner />
       {phone
         ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
         : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}

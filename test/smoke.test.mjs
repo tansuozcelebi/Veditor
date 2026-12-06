@@ -691,6 +691,85 @@ try {
   });
   check('a clip is routed through its effect chain only while an effect is set', routed.found && routed.on && routed.off, JSON.stringify(routed));
 
+  // ---- three-point editing: In / Out on the source, insert (,), overwrite (.), lift (;), extract (') ----
+  const tpSetup = await page.evaluate(() => {
+    const { store, player } = window.veditor;
+    player.pause();
+    const media = [...store.media.values()].find((m) => m.name === 'clipA.webm');
+    const base = Math.ceil(store.projectDuration()) + 3;
+    const tr = store.addTrack('video');
+    const a = store.addClip({ trackId: tr.id, kind: 'text', text: 'A', start: base, duration: 2 });
+    const b = store.addClip({ trackId: tr.id, kind: 'text', text: 'B', start: base + 2, duration: 2 });
+    return { mediaId: media.id, base, tr: tr.id, a: a.id, b: b.id };
+  });
+  await page.click(`.media-card[data-id="${tpSetup.mediaId}"]`);
+  await page.waitForSelector('#sourceMarks');
+  const arm = () => page.evaluate(({ mediaId, base, tr }) => {
+    const { store, player } = window.veditor;
+    store.selectTrack(tr);
+    store.setSourceMark(mediaId, 'in', 1); store.setSourceMark(mediaId, 'out', 2.5);
+    player.seek(base + 1);
+    document.activeElement?.blur?.();
+  }, tpSetup);
+  const onTrack = () => page.evaluate(({ tr, base }) => window.veditor.store.clipsOnTrack(tr).map((c) => ({ k: c.kind === 'text' ? c.text : 'M', s: Math.round((c.start - base) * 1000) / 1000, d: Math.round(c.duration * 1000) / 1000, o: c.kind === 'media' ? c.offset : undefined })), tpSetup);
+  await arm();
+  const marksUi = await page.evaluate(() => ({ in: document.getElementById('sourceMarks').dataset.in, out: document.getElementById('sourceMarks').dataset.out, range: document.getElementById('sourceMarkRange')?.textContent }));
+  await page.keyboard.press(',');
+  const inserted = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  const undone = await onTrack();
+  await arm();
+  await page.click('#btnOverwriteEdit');
+  const overwritten = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  // the timeline's own In / Out: I and O at the playhead, then lift and extract
+  const programMark = async (sec, key) => { await page.evaluate(({ base, sec }) => { const { store, player } = window.veditor; store.setActiveMonitor('program'); player.seek(base + sec); document.activeElement?.blur?.(); }, { base: tpSetup.base, sec }); await page.keyboard.press(key); };
+  await programMark(0.5, 'i'); await programMark(1.5, 'o');
+  const range = await page.evaluate(() => ({ ...window.veditor.store.programMarks, shown: !!document.querySelector('#tlRange:not([hidden])'), buttons: !!document.getElementById('btnLift') && !!document.getElementById('btnExtract') }));
+  await page.keyboard.press(';');
+  const lifted = await onTrack();
+  await page.evaluate(() => window.veditor.store.undo());
+  await programMark(0.5, 'i'); await programMark(1.5, 'o');
+  await page.keyboard.press("'");
+  const extracted = await onTrack();
+  await page.evaluate(({ tr, mediaId }) => { const { store } = window.veditor; store.removeTrack(tr); store.clearMarks('source', mediaId); store.clearMarks('program'); store.clearSelection(); }, tpSetup);
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  check('three-point insert: the marked source range goes in at the playhead and pushes the rest along; one undo',
+    marksUi.in === '1' && marksUi.out === '2.5' && same(inserted, [{ k: 'A', s: 0, d: 1 }, { k: 'M', s: 1, d: 1.5, o: 1 }, { k: 'A', s: 2.5, d: 1 }, { k: 'B', s: 3.5, d: 2 }]) && same(undone, [{ k: 'A', s: 0, d: 2 }, { k: 'B', s: 2, d: 2 }]),
+    JSON.stringify({ marksUi, inserted, undone }));
+  check('three-point overwrite replaces what is under the range, without moving anything',
+    same(overwritten, [{ k: 'A', s: 0, d: 1 }, { k: 'M', s: 1, d: 1.5, o: 1 }, { k: 'B', s: 2.5, d: 1.5 }]), JSON.stringify(overwritten));
+  check('lift leaves a gap in the In–Out range, extract closes it',
+    range.in != null && range.out != null && range.shown && range.buttons
+      && same(lifted, [{ k: 'A', s: 0, d: 0.5 }, { k: 'A', s: 1.5, d: 0.5 }, { k: 'B', s: 2, d: 2 }])
+      && same(extracted, [{ k: 'A', s: 0, d: 0.5 }, { k: 'A', s: 0.5, d: 0.5 }, { k: 'B', s: 1, d: 2 }]),
+    JSON.stringify({ range, lifted, extracted }));
+
+  // ---- auto-save: a tab that closes comes back from this browser's storage ----
+  {
+    const ctxA = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: 'tr-TR' });
+    const pa = await ctxA.newPage();
+    await pa.goto(base + '/video-editor');
+    await pa.waitForFunction(() => window.veditor && window.veditor.store);
+    await pa.setInputFiles('#fileInput', join(fixtures, 'clipB.webm'));
+    await pa.waitForFunction(() => [...window.veditor.store.media.values()].some((m) => !m.analyzing), null, { timeout: 30000 });
+    await pa.evaluate(() => { const { store, addMediaToTimeline, addTextClip } = window.veditor; const m = [...store.media.values()][0]; addMediaToTimeline(m.id, { time: 0 }); addTextClip(1, 'KAYIT'); store.project.name = 'Otomatik Test'; store.changed('name'); });
+    await pa.waitForSelector('#autosaveStatus[data-state=saved]', { timeout: 10000 });
+    const savedLabel = await pa.textContent('#autosaveStatus');
+    await pa.close();
+    const pb = await ctxA.newPage();
+    await pb.goto(base + '/video-editor');
+    await pb.waitForSelector('#restoreBanner', { timeout: 10000 });
+    const banner = await pb.textContent('#restoreBanner');
+    await pb.click('#btnRestoreSession');
+    await pb.waitForFunction(() => window.veditor.store.project.clips.length === 2 && [...window.veditor.store.media.values()].every((m) => !m.analyzing), null, { timeout: 30000 });
+    const back = await pb.evaluate(() => { const { store } = window.veditor; const media = [...store.media.values()]; return { name: store.project.name, clips: store.project.clips.map((c) => c.kind), linked: store.project.clips.filter((c) => c.kind === 'media').every((c) => store.media.has(c.mediaId)), media: media.map((m) => m.name), banner: !!document.getElementById('restoreBanner') }; });
+    check('auto-save keeps the project and its media in the browser, and a new tab restores them',
+      /Otomatik kaydedildi/.test(savedLabel) && /Otomatik Test/.test(banner) && back.name === 'Otomatik Test' && back.clips.includes('media') && back.clips.includes('text') && back.linked && back.media[0] === 'clipB.webm' && !back.banner,
+      JSON.stringify({ savedLabel, banner, back }));
+    await ctxA.close();
+  }
+
   // ---- the playhead is a handle of its own, and a double click on a layer opens its properties ----
   const before = await page.evaluate(() => { const { store, player } = window.veditor; player.pause(); player.seek(1); store.clearSelection(); return { starts: store.project.clips.map((c) => c.start), sel: store.selection.clipIds.size }; });
   await page.waitForTimeout(200);

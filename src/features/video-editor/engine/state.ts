@@ -316,6 +316,12 @@ export class Store extends Emitter {
     const c = this.getClip(id); if (!c) return null;
     if (time <= c.start + 0.01 || time >= this.clipEnd(c) - 0.01) return null;
     this.pushHistory();
+    const right = this._splitAt(c, time);
+    this.changed('split');
+    return right;
+  }
+  /** Splits a clip in two at `time` without history or change events; returns the right half. */
+  _splitAt(c: Clip, time: number): Clip {
     const first = c.duration;
     const d1 = time - c.start;
     c.duration = d1;
@@ -324,9 +330,96 @@ export class Store extends Emitter {
     const right = defaultClip({ ...c, id: uid(), start: time, duration: first - d1, offset: c.offset + d1, fadeIn: 0, transIn: defaultTransition(), transOut: { ...c.transOut }, keyframes: c.keyframes.map((k) => ({ ...k, t: k.t - d1 })) });
     c.fadeOut = 0; c.transOut = defaultTransition();
     this.project.clips.push(right);
-    this.changed('split');
     return right;
   }
+
+  // ---------- three-point editing ----------
+  /** Removes [a, b) from a track: clips inside go, clips across an edge are trimmed, a clip across both is split. No history. */
+  _cutRange(trackId: string, a: number, b: number) {
+    for (const c of this.clipsOnTrack(trackId)) {
+      const end = c.start + c.duration;
+      if (end <= a + EPS || c.start >= b - EPS) continue;
+      if (c.start < a - EPS && end > b + EPS) { const right = this._splitAt(c, b); this._trimEnd(c, a); void right; continue; }
+      if (c.start >= a - EPS && end <= b + EPS) { this.project.clips = this.project.clips.filter((x) => x.id !== c.id); continue; }
+      if (c.start < a) this._trimEnd(c, a);
+      else this._trimStart(c, b);
+    }
+  }
+  _trimEnd(c: Clip, time: number) { c.duration = Math.max(MIN_EDIT, time - c.start); c.fadeOut = Math.min(c.fadeOut, c.duration); }
+  _trimStart(c: Clip, time: number) {
+    const cut = time - c.start;
+    if (c.kind === 'media') c.offset += cut;
+    c.keyframes = c.keyframes.map((k) => ({ ...k, t: k.t - cut }));
+    c.start = time; c.duration = Math.max(MIN_EDIT, c.duration - cut); c.fadeIn = Math.min(c.fadeIn, c.duration);
+  }
+  /** Moves every clip on the tracks that starts at or after `from` by `delta` seconds. No history. */
+  _shift(trackIds: string[], from: number, delta: number) {
+    const set = new Set(trackIds);
+    for (const c of this.project.clips) if (c.trackId && set.has(c.trackId) && c.start >= from - EPS) c.start = Math.max(0, c.start + delta);
+  }
+  /** Tracks an edit may change: unlocked ones. */
+  _editableTracks(): string[] { return this.project.tracks.filter((tr) => !tr.locked).map((tr) => tr.id); }
+
+  /**
+   * Insert (,) or overwrite (.) a source range onto a track at `time`. An insert opens a hole of the
+   * range's length on every unlocked track (so what follows stays in sync, like sync locks on);
+   * an overwrite replaces whatever the target track holds there. One undo step.
+   */
+  placeEdit(data: Partial<Clip> & { trackId: string; duration: number }, time: number, mode: 'insert' | 'overwrite'): Clip {
+    this.pushHistory();
+    const dur = data.duration;
+    if (mode === 'insert') {
+      const tracks = this._editableTracks();
+      // a clip across the edit point is cut there, so its right half moves along
+      for (const c of [...this.project.clips]) if (c.trackId && tracks.includes(c.trackId) && time > c.start + EPS && time < c.start + c.duration - EPS) this._splitAt(c, time);
+      this._shift(tracks, time, dur);
+    } else this._cutRange(data.trackId, time, time + dur);
+    const clip = defaultClip({ ...data, start: time });
+    this.project.clips.push(clip);
+    this.changed(mode);
+    return clip;
+  }
+  /** Lift (;) removes the marked range from every unlocked track and leaves the gap; extract (') also closes it. */
+  removeRange(a: number, b: number, ripple: boolean): boolean {
+    if (!(b - a > EPS)) return false;
+    const tracks = this._editableTracks();
+    const touched = this.project.clips.some((c) => c.trackId && tracks.includes(c.trackId) && c.start < b - EPS && c.start + c.duration > a + EPS);
+    if (!touched && !ripple) return false;
+    this.pushHistory();
+    for (const id of tracks) this._cutRange(id, a, b);
+    if (ripple) this._shift(tracks, b, -(b - a));
+    this._pruneSelection();
+    this.changed(ripple ? 'extract' : 'lift');
+    return true;
+  }
+
+  // ---------- In / Out marks (not part of the project) ----------
+  /** In / Out of each source media item, in its own seconds. */
+  sourceMarks = new Map<string, { in: number | null; out: number | null }>();
+  /** In / Out on the timeline. */
+  programMarks: { in: number | null; out: number | null } = { in: null, out: null };
+  /** Which monitor I / O and the edit keys work on: the one used last. */
+  activeMonitor: 'source' | 'program' = 'program';
+  setSourceMark(mediaId: string, which: 'in' | 'out', time: number | null) {
+    const m = this.sourceMarks.get(mediaId) ?? { in: null, out: null };
+    m[which] = time;
+    // a mark on the wrong side of the other one starts a new range
+    if (m.in != null && m.out != null && m.out <= m.in) { if (which === 'in') m.out = null; else m.in = null; }
+    this.sourceMarks.set(mediaId, m);
+    this.emit('marks');
+  }
+  setProgramMark(which: 'in' | 'out', time: number | null) {
+    const m = this.programMarks;
+    m[which] = time;
+    if (m.in != null && m.out != null && m.out <= m.in) { if (which === 'in') m.out = null; else m.in = null; }
+    this.emit('marks');
+  }
+  clearMarks(target: 'source' | 'program', mediaId?: string | null) {
+    if (target === 'program') this.programMarks = { in: null, out: null };
+    else if (mediaId) this.sourceMarks.delete(mediaId);
+    this.emit('marks');
+  }
+  setActiveMonitor(m: 'source' | 'program') { if (this.activeMonitor !== m) { this.activeMonitor = m; this.emit('marks'); } }
   duplicateClip(id: string): Clip | null {
     const c = this.getClip(id); if (!c) return null;
     const start = this.findPlacement(c.trackId!, this.clipEnd(c), c.duration, []);
