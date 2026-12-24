@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { useEditor, useI18n, usePlayerTime, useStoreEvents } from '../hooks/useEditor';
-import { formatTime } from '../engine/state';
+import { ASPECT_RATIOS, formatTime } from '../engine/state';
 import { TransformOverlay } from './TransformOverlay';
 
 export function Preview({ recording, onOpenInspector }: { recording?: boolean; onOpenInspector?: () => void }) {
@@ -39,6 +39,17 @@ export function Preview({ recording, onOpenInspector }: { recording?: boolean; o
     onOpenInspector?.();
   };
   const total = store.projectDuration();
+  const { width: pw, height: ph } = store.project;
+  const ratio = ASPECT_RATIOS.find(([a, b]) => Math.abs(pw / ph - a / b) < 0.01);
+  /** Another shape at the same resolution class: the short side stays, the layers keep their place. */
+  const setRatio = (v: string) => {
+    const [a, b] = v.split(':').map(Number);
+    if (!a || !b) return;
+    const short = Math.min(pw, ph), even = (n: number) => Math.round(n / 2) * 2;
+    store.pushHistory();
+    store.project.width = a >= b ? even((short * a) / b) : short; store.project.height = a >= b ? short : even((short * b) / a);
+    store.changed('project');
+  };
   return (
     <section className="flex min-h-0 min-w-0 flex-col" id="previewPanel">
       <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center p-3 max-[900px]:p-1.5" id="previewStage" title={t('preview.dblHint')} onDoubleClick={openLayerAt}>
@@ -61,6 +72,10 @@ export function Preview({ recording, onOpenInspector }: { recording?: boolean; o
           <span id="timeTotal" className="text-muted-foreground">{formatTime(total)}</span>
         </div>
         <div className="flex items-center justify-end gap-2">
+          <div className="w-28 max-[900px]:w-20"><NativeSelect id="ratioSelect" size="sm" value={ratio ? ratio.join(':') : ''} onChange={(e) => setRatio(e.target.value)} title={t('ratio.title')} aria-label={t('ratio.title')}>
+            {!ratio && <NativeSelectOption value="">{t('inspector.custom')}</NativeSelectOption>}
+            {ASPECT_RATIOS.map(([a, b]) => <NativeSelectOption key={`${a}:${b}`} value={`${a}:${b}`}>{a}:{b}</NativeSelectOption>)}
+          </NativeSelect></div>
           <div className="w-36 max-[900px]:hidden"><NativeSelect id="viewMode" size="sm" defaultValue="composite" onChange={(e) => { player.viewMode = e.target.value as 'composite' | 'grid'; }} title={t('player.viewMode')}>
             <NativeSelectOption value="composite">{t('player.composite')}</NativeSelectOption>
             <NativeSelectOption value="grid">{t('player.grid')}</NativeSelectOption>

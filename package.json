@@ -11,7 +11,7 @@
     "preview": "vite preview --port 8080",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
-    "test": "node test/smoke.test.mjs",
+    "test": "node test/smoke.test.mjs && node test/effects.test.mjs",
     "deploy": "node scripts/deploy-siteground.mjs",
     "deploy:dry": "node scripts/deploy-siteground.mjs --dry-run",
     "prebuild": "node scripts/copy-ffmpeg-core.mjs",

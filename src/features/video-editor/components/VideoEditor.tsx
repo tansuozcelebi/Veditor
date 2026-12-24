@@ -17,6 +17,10 @@ import { cspViolations, isLocalMediaBlock, onCspViolation } from '../engine/csp'
 import { diagnostics, log, logDiagnostics } from '../engine/diagnostics';
 import type { Timeline } from '../engine/timeline';
 import { parseCaptions } from '../engine/captions';
+import { detectBeats } from '../engine/beats';
+import { PEAKS_PER_SECOND } from '../engine/media';
+import { reverseMedia, reverseWidth } from '../engine/reverse';
+import { localAt, sourceAt, sourceLength } from '../engine/speed';
 import { buildAudioFx } from '../engine/audiofx';
 import { autosaveEnabled } from '../engine/autosave';
 import { AutosaveIndicator, RestoreBanner } from './AutosaveUI';
@@ -121,6 +125,91 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     toast.success(t('mag.added'));
     return clip;
   }, [store, player, t]);
+
+  /** An emoji sticker: a big text layer of one character, popping in. */
+  const addSticker = useCallback((emoji: string) => {
+    const time = player.currentTime, dur = 3;
+    let track = store.project.tracks.find((tr) => tr.kind === 'video' && !tr.locked && store.isFree(tr.id, time, dur));
+    if (!track) track = store.addTrack('video');
+    const clip = store.addClip({ kind: 'text', trackId: track.id, name: emoji, text: emoji, start: time, duration: dur, fontSize: 25, bold: false, shadow: false, animIn: 'pop', animInDur: 0.5 });
+    store.selectClips([clip.id]);
+    return clip;
+  }, [store, player]);
+
+  /** The one selected clip that plays media, or the topmost one under the playhead. */
+  const targetClip = useCallback((): Clip | null => {
+    const sel = store.selectedClips().filter((c) => c.kind === 'media');
+    if (sel.length) return sel[0];
+    const tm = player.currentTime;
+    for (const tr of store.project.tracks) { const c = store.project.clips.find((x) => x.trackId === tr.id && x.kind === 'media' && tm >= x.start && tm < x.start + x.duration); if (c) return c; }
+    return null;
+  }, [store, player]);
+
+  /** Holds the frame under the playhead for three seconds. */
+  const freezeFrame = useCallback(async () => {
+    const c = targetClip();
+    if (!c || store.clipKind(c) !== 'video') { toast.error(t('freeze.none')); return null; }
+    player.pause();
+    const time = Math.min(Math.max(player.currentTime, c.start), c.start + c.duration - 0.001);
+    player.seek(time);
+    const el = player.nodes.get(c.id)?.el as HTMLVideoElement | null | undefined;
+    // the element follows the playhead on the next frame; wait until it really shows that moment
+    const want = sourceAt(c, time - c.start);
+    for (let i = 0; i < 100 && (!el || el.seeking || el.readyState < 2 || Math.abs(el.currentTime - want) > 0.1); i++) await new Promise((r) => setTimeout(r, 30));
+    if (!el || el.readyState < 2) { toast.error(t('freeze.none')); return null; }
+    const cv = document.createElement('canvas'); cv.width = el.videoWidth; cv.height = el.videoHeight;
+    cv.getContext('2d')!.drawImage(el, 0, 0);
+    const blob = await new Promise<Blob | null>((r) => cv.toBlob(r, 'image/png'));
+    if (!blob) { toast.error(t('freeze.none')); return null; }
+    const base = (c.name || 'video').replace(/\.[^.]+$/, '');
+    const [img] = await importFiles([new File([blob], `${base}-${formatTime(want).replace(/[:.]/g, '-')}.png`, { type: 'image/png' })]);
+    if (!img || !store.getClip(c.id)) return null;
+    const still = store.insertFreeze(c.id, img.id, time, 3);
+    if (still) store.selectClips([still.id]);
+    return still;
+  }, [store, player, t, importFiles, targetClip]);
+
+  /** Plays the clip backwards, or forwards again. */
+  const reversing = useRef(false);
+  const reverseSelected = useCallback(async () => {
+    const c = targetClip(), m = c?.mediaId ? store.media.get(c.mediaId) : null;
+    if (!c || !m || m.kind === 'image') { toast.error(t('reverse.none')); return; }
+    const from = c.reversedFrom;
+    if (from && store.media.has(from.mediaId)) {
+      // the clip may have been trimmed since: the same stretch, seen from the other end
+      const length = sourceLength(c);
+      store.updateClip(c.id, { mediaId: from.mediaId, offset: Math.max(0, from.offset + from.length - c.offset - length), reversedFrom: null });
+      return;
+    }
+    if (reversing.current) return;
+    const offset = c.offset, length = Math.min(sourceLength(c), m.duration - c.offset);
+    if (m.kind === 'video' && !reverseWidth(length, m.width, m.height)) { toast.error(t('reverse.tooLong')); return; }
+    const mediaId = m.id;
+    const abort = new AbortController();
+    const id = toast.loading(t('reverse.working', { pct: 0 }), { duration: Infinity, cancel: { label: t('library.cancel'), onClick: () => abort.abort() } });
+    reversing.current = true;
+    try {
+      const file = await reverseMedia(m, offset, length, { signal: abort.signal, onProgress: (p) => { if (p.stage === 'converting') toast.loading(t('reverse.working', { pct: Math.round(p.ratio * 100) }), { id }); } });
+      const [rev] = await importFiles([file]);
+      const now = store.getClip(c.id);
+      if (!rev || !now || now.mediaId !== mediaId || now.offset !== offset) return;
+      store.updateClip(c.id, { mediaId: rev.id, offset: 0, duration: Math.min(now.duration, localAt({ ...now, offset: 0 }, rev.duration)), reversedFrom: { mediaId, offset, length } });
+      toast.success(t('reverse.done'));
+    } catch (e) {
+      if (!abort.signal.aborted) { console.error(e); toast.error(t('reverse.failed')); }
+    } finally { reversing.current = false; toast.dismiss(id); }
+  }, [store, t, importFiles, targetClip]);
+
+  /** Marks the beats of the clip's sound on the timeline. */
+  const markBeats = useCallback(() => {
+    const c = targetClip(), m = c?.mediaId ? store.media.get(c.mediaId) : null;
+    if (!c || !m?.peaks) { toast.error(t('beats.none')); return 0; }
+    const times = detectBeats(m.peaks, PEAKS_PER_SECOND).map((s) => localAt(c, s)).filter((l) => l >= 0 && l <= c.duration).map((l) => c.start + l);
+    if (!times.length) { toast.error(t('beats.none')); return 0; }
+    store.addBeatMarkers(times, t('beats.marker'));
+    toast.success(t('beats.done', { n: times.length }));
+    return times.length;
+  }, [store, t, targetClip]);
 
   const splitSelected = useCallback(() => {
     const clips = store.selectedClips(); const tm = player.currentTime; let did = false;
@@ -233,7 +322,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     let target = store.project.tracks.find((x) => x.kind === 'audio' && !x.locked && store.isFree(x.id, c.start, c.duration));
     if (!target) target = store.addTrack('audio');
     store.pushHistory();
-    const a = store.addClip({ trackId: target.id, mediaId: m.id, name: m.name, start: c.start, duration: c.duration, offset: c.offset, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut }, { silent: true });
+    const a = store.addClip({ trackId: target.id, mediaId: m.id, name: m.name, start: c.start, duration: c.duration, offset: c.offset, speed: c.speed, speedCurve: c.speedCurve, curveFrom: c.curveFrom, curveSpan: c.curveSpan, keepPitch: c.keepPitch, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut }, { silent: true });
     store.updateClip(c.id, { muted: true }, { silent: true });
     store.changed('detach'); store.selectClips([a.id]);
     toast.success(t('edit.detachDone'));
@@ -394,10 +483,10 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
 
   // ---------- debug / test handle ----------
   useEffect(() => {
-    (window as any).veditor = { audioFx: { build: buildAudioFx }, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
+    (window as any).veditor = { audioFx: { build: buildAudioFx }, speed: { sourceAt, localAt }, detectBeats, freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
     log('debug handle ready – window.veditor (diagnostics(), store, player, importFiles …)');
     return () => { delete (window as any).veditor; };
-  }, [store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
+  }, [freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
 
   /** Brings the properties panel into view – reopening it if it was closed, switching tabs on a phone. */
   const openInspector = () => {
@@ -434,7 +523,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     return () => { off(); window.removeEventListener('pointerdown', down, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); };
   }, [phone, dock, store]);
 
-  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, lift: () => liftExtract(false), extract: () => liftExtract(true) };
+  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, lift: () => liftExtract(false), extract: () => liftExtract(true), addSticker, freeze: () => void freezeFrame(), reverse: () => void reverseSelected(), beats: () => void markBeats() };
 
   // Every panel is a dockable panel: it can be dragged to another edge, stacked into tabs, resized,
   // closed and reopened. The arrangement is remembered, and the top bar can put it back.

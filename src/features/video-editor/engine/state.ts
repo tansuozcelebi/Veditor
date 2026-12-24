@@ -1,6 +1,8 @@
 // ===================== Project state, selection and undo/redo =====================
 import { t } from './i18n';
-import type { AudioFx, Clip, CurvePoint, Curves, Grade, Marker, Project, Track, TrackKind, MediaItem, PlacementKind, Transition, ProjectFile } from './types';
+import { afterCut, localAt, sourceLength } from './speed';
+import { valuesAt } from './keyframes';
+import type { AudioFx, ChromaKey, Clip, Mask, SpeedCurveKey, Vfx, CurvePoint, Curves, Grade, Marker, Project, Track, TrackKind, MediaItem, PlacementKind, Transition, ProjectFile } from './types';
 export type { Clip, Project, Track, TrackKind, MediaItem, PlacementKind, Transition, ProjectFile } from './types';
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -17,6 +19,8 @@ export const RESOLUTIONS = [
   { label: 'Kare / Square (1080×1080)', w: 1080, h: 1080 },
   { label: '480p (854×480)', w: 854, h: 480 },
 ];
+/** Shapes offered next to the preview: landscape, stories / reels, posts, classic, cinema. */
+export const ASPECT_RATIOS: [number, number][] = [[16, 9], [9, 16], [1, 1], [4, 5], [4, 3], [21, 9]];
 export const IMAGE_DEFAULT_DURATION = 5;
 
 export type Listener = (data?: any) => void;
@@ -104,6 +108,10 @@ export const TRANSITION_TYPES: import('./types').TransitionType[] = TRANSITION_G
 export const TEXT_DEFAULT_DURATION = 5;
 export { FONT_FAMILIES, FONT_GROUPS } from './fonts';
 
+export const defaultChroma = (patch: Partial<ChromaKey> = {}): ChromaKey => ({ on: false, color: '#00d000', similarity: 40, smooth: 10, spill: 50, ...patch });
+export const defaultMask = (patch: Partial<Mask> = {}): Mask => ({ type: 'none', x: 0, y: 0, width: 50, height: 50, rotation: 0, feather: 5, invert: false, ...patch });
+export const defaultVfx = (patch: Partial<Vfx> = {}): Vfx => ({ type: 'none', intensity: 50, speed: 1, ...patch });
+
 export function defaultTransition(patch: Partial<Transition> = {}): Transition { return { type: 'none', duration: 0.5, ...patch }; }
 
 export function defaultClip(patch: Partial<Clip> = {}): Clip {
@@ -121,6 +129,9 @@ export function defaultClip(patch: Partial<Clip> = {}): Clip {
     rotation: 0, cropL: 0, cropT: 0, cropR: 0, cropB: 0, flipH: false, flipV: false, blendMode: 'normal',
     brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, sepia: 0, grayscale: 0,
     keyframes: [], grade: defaultGrade(), audioFx: defaultAudioFx(),
+    speed: 1, speedCurve: 'none', curveFrom: 0, curveSpan: 0, keepPitch: true, reversedFrom: null,
+    canvasFill: 'none', canvasColor: '#111111', chroma: defaultChroma(), mask: defaultMask(), vfx: defaultVfx(),
+    animIn: 'none', animInDur: 0.8, animOut: 'none', animOutDur: 0.6, animLoop: 'none', highlightColor: '#facc15',
     magZoom: 2, magSize: 18, magShape: 'circle', magBorderColor: '#ffffff', magBorderWidth: 0.5, magShadow: true,
     ...patch,
   };
@@ -128,6 +139,7 @@ export function defaultClip(patch: Partial<Clip> = {}): Clip {
   c.keyframes = (patch.keyframes ?? []).map((k) => ({ ...k }));
   c.grade = defaultGrade(patch.grade);
   c.audioFx = defaultAudioFx(patch.audioFx);
+  c.chroma = defaultChroma(patch.chroma); c.mask = defaultMask(patch.mask); c.vfx = defaultVfx(patch.vfx);
   c.transIn = defaultTransition(patch.transIn);
   c.transOut = defaultTransition(patch.transOut);
   return c;
@@ -310,7 +322,7 @@ export class Store extends Emitter {
     if (clip.kind !== 'media') return Infinity;
     const m = clip.mediaId ? this.media.get(clip.mediaId) : null;
     if (!m || m.kind === 'image') return Infinity;
-    return Math.max(0, m.duration - clip.offset);
+    return Math.max(0, localAt(clip, m.duration));
   }
   splitClipAt(id: string, time: number): Clip | null {
     const c = this.getClip(id); if (!c) return null;
@@ -327,7 +339,7 @@ export class Store extends Emitter {
     c.duration = d1;
     // fades and transitions are kept on the outer edges only
     // keyframes are relative to the clip's start: the right half keeps the same motion, shifted
-    const right = defaultClip({ ...c, id: uid(), start: time, duration: first - d1, offset: c.offset + d1, fadeIn: 0, transIn: defaultTransition(), transOut: { ...c.transOut }, keyframes: c.keyframes.map((k) => ({ ...k, t: k.t - d1 })) });
+    const right = defaultClip({ ...c, id: uid(), start: time, duration: first - d1, ...(c.kind === 'media' ? afterCut(c, d1) : {}), fadeIn: 0, transIn: defaultTransition(), transOut: { ...c.transOut }, keyframes: c.keyframes.map((k) => ({ ...k, t: k.t - d1 })) });
     c.fadeOut = 0; c.transOut = defaultTransition();
     this.project.clips.push(right);
     return right;
@@ -348,7 +360,7 @@ export class Store extends Emitter {
   _trimEnd(c: Clip, time: number) { c.duration = Math.max(MIN_EDIT, time - c.start); c.fadeOut = Math.min(c.fadeOut, c.duration); }
   _trimStart(c: Clip, time: number) {
     const cut = time - c.start;
-    if (c.kind === 'media') c.offset += cut;
+    if (c.kind === 'media') Object.assign(c, afterCut(c, cut));
     c.keyframes = c.keyframes.map((k) => ({ ...k, t: k.t - cut }));
     c.start = time; c.duration = Math.max(MIN_EDIT, c.duration - cut); c.fadeIn = Math.min(c.fadeIn, c.duration);
   }
@@ -430,6 +442,43 @@ export class Store extends Emitter {
     this.changed('duplicate');
     return copy;
   }
+  // ---------- speed ----------
+  /**
+   * Plays a clip faster or slower (and with a curve): the same stretch of source in more or less time.
+   * What follows on the track moves along, so nothing overlaps and no gap opens.
+   */
+  setSpeed(id: string, speed: number, curve?: SpeedCurveKey) {
+    const c = this.getClip(id); if (!c || c.kind !== 'media') return;
+    const length = sourceLength(c), old = c.duration, end = c.start + old;
+    this.pushHistory();
+    c.speed = clamp(speed, 0.1, 10);
+    c.speedCurve = curve ?? c.speedCurve;
+    c.duration = Math.max(MIN_EDIT, length / c.speed);
+    c.curveFrom = 0; c.curveSpan = c.speedCurve === 'none' ? 0 : c.duration;
+    const k = c.duration / old;
+    c.keyframes = c.keyframes.map((f) => ({ ...f, t: f.t * k }));
+    c.fadeIn = Math.min(c.fadeIn, c.duration); c.fadeOut = Math.min(c.fadeOut, c.duration);
+    for (const x of this.project.clips) if (x.id !== c.id && x.trackId === c.trackId && x.start >= end - EPS) x.start = Math.max(0, x.start + c.duration - old);
+    this.changed('speed');
+  }
+  /**
+   * Freeze frame: holds the picture at `time` for `hold` seconds. The clip is cut there and the still
+   * (an image of that frame) goes in between with the clip's look; the rest of the track moves along.
+   */
+  insertFreeze(id: string, imageId: string, time: number, hold: number): Clip | null {
+    const c = this.getClip(id); if (!c) return null;
+    this.pushHistory();
+    const end = c.start + c.duration;
+    const inside = time > c.start + 0.01 && time < end - 0.01;
+    const at = inside ? time : time <= c.start + 0.01 ? c.start : end;
+    if (inside) this._splitAt(c, at);
+    this._shift([c.trackId!], at, hold);
+    const still = defaultClip({ ...c, ...valuesAt(c, at - c.start), id: uid(), mediaId: imageId, start: at, duration: hold, offset: 0, speed: 1, speedCurve: 'none', curveSpan: 0, curveFrom: 0, reversedFrom: null, transIn: defaultTransition(), transOut: defaultTransition(), fadeIn: 0, fadeOut: 0, keyframes: [], muted: true });
+    this.project.clips.push(still);
+    this.changed('freeze');
+    return still;
+  }
+
   // ---------- ripple edits ----------
   /** Removes clips and closes the hole each one leaves on its track: what follows moves left by its length. */
   rippleDelete(ids: string[]) {
@@ -468,7 +517,7 @@ export class Store extends Emitter {
       const end = c.start + c.duration;
       const cut = side === 'start' ? time - c.start : end - time;
       if (side === 'start') {
-        if (c.kind === 'media') c.offset += cut;
+        if (c.kind === 'media') Object.assign(c, afterCut(c, cut));
         c.keyframes = c.keyframes.map((k) => ({ ...k, t: k.t - cut }));
         c.fadeIn = Math.min(c.fadeIn, c.duration - cut);
       } else c.fadeOut = Math.min(c.fadeOut, c.duration - cut);
@@ -491,6 +540,14 @@ export class Store extends Emitter {
     this.changed('marker');
     this.emit('selection');
     return m;
+  }
+  /** Beat markers (replacing earlier ones at the same moments), as one undo step. */
+  addBeatMarkers(times: number[], name: string) {
+    this.pushHistory();
+    const near = (t: number) => times.some((x) => Math.abs(x - t) < 0.02);
+    this.project.markers = this.project.markers.filter((m) => !(m.name === name && near(m.time)));
+    for (const time of times) this.project.markers.push(defaultMarker({ time, name, color: MARKER_COLORS[4] }));
+    this.changed('marker');
   }
   updateMarker(id: string, patch: Partial<Marker>, { silent = false }: { silent?: boolean } = {}) {
     const m = this.getMarker(id); if (!m) return;

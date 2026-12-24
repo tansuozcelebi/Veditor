@@ -2,6 +2,7 @@
 import { clamp, formatDurationShort, type Store } from './state';
 import { PEAKS_PER_SECOND } from './media';
 import { t } from './i18n';
+import { afterCut, localAt, sourceAt } from './speed';
 import type { Player } from './player';
 import type { Clip, Marker, MediaItem, Track } from './types';
 
@@ -224,7 +225,7 @@ export class Timeline {
     el.className = `clip ${visualKind}${c.muted ? ' muted' : ''}`;
     el.style.left = this.timeToX(c.start) + 'px';
     el.style.width = Math.max(2, this.timeToX(c.duration)) + 'px';
-    el.querySelector('.clip-label')!.textContent = isText ? 'T  ' + (c.text || '').split('\n')[0] : c.kind === 'magnifier' ? '🔍  ' + (c.name || t('mag.name')) : (c.name || (m ? m.name : '?'));
+    el.querySelector('.clip-label')!.textContent = isText ? 'T  ' + (c.text || '').split('\n')[0] : c.kind === 'magnifier' ? '🔍  ' + (c.name || t('mag.name')) : (c.speed !== 1 || c.speedCurve !== 'none' ? `${Math.round(c.speed * 100) / 100}×${c.speedCurve !== 'none' ? '∿' : ''}  ` : '') + (c.reversedFrom ? '⏪ ' : '') + (c.name || (m ? m.name : '?'));
     // keyframes show as small diamonds along the clip
     const kfs = el.querySelector('.clip-kfs') as HTMLElement;
     const kfKey = c.keyframes.map((k) => k.t.toFixed(3)).join(',') + '|' + c.duration + '|' + this.pps;
@@ -268,7 +269,7 @@ export class Timeline {
     const showWave = !!m.peaks && (track.kind === 'audio' || m.kind === 'audio');
     thumbsEl.hidden = !showThumbs; wave.hidden = !showWave;
     if (showThumbs) {
-      const key = `${Math.round(w)}|${c.offset.toFixed(3)}|${m.thumbnails.length}|${m.kind}`;
+      const key = `${Math.round(w)}|${c.offset.toFixed(3)}|${c.mediaId}|${c.speed}|${c.speedCurve}|${c.curveFrom.toFixed(3)}|${m.thumbnails.length}|${m.kind}`;
       if (thumbsEl.dataset.key !== key) {
         thumbsEl.dataset.key = key;
         thumbsEl.innerHTML = '';
@@ -281,7 +282,7 @@ export class Timeline {
           img.draggable = false;
           if (m.kind === 'image') img.src = m.url;
           else if (m.thumbnails.length) {
-            const st = c.offset + (i * tw) / this.pps;
+            const st = sourceAt(c, (i * tw) / this.pps);
             let best = m.thumbnails[0];
             for (const th of m.thumbnails) if (Math.abs(th.time - st) < Math.abs(best.time - st)) best = th;
             img.src = best.url;
@@ -291,7 +292,7 @@ export class Timeline {
       }
     }
     if (showWave) {
-      const key = `${Math.round(w)}|${c.offset.toFixed(3)}|${c.duration.toFixed(3)}`;
+      const key = `${Math.round(w)}|${c.offset.toFixed(3)}|${c.mediaId}|${c.speed}|${c.speedCurve}|${c.curveFrom.toFixed(3)}|${c.duration.toFixed(3)}`;
       if (wave.dataset.key !== key) { wave.dataset.key = key; this._drawWave(wave, c, m, w, LANE_H[track.kind] - 10); }
     }
   }
@@ -301,12 +302,12 @@ export class Timeline {
     const g = canvas.getContext('2d')!;
     g.clearRect(0, 0, cw, h);
     const peaks = m.peaks; if (!peaks) return;
-    const i0 = c.offset * PEAKS_PER_SECOND;
-    const perPx = (c.duration * PEAKS_PER_SECOND) / cw;
+    // through the clip's speed: a slowed stretch spreads its waveform out, a fast one packs it
+    const at = (x: number) => sourceAt(c, (x / cw) * c.duration) * PEAKS_PER_SECOND;
     g.fillStyle = 'rgba(255,255,255,.75)';
     const mid = h / 2;
     for (let x = 0; x < cw; x++) {
-      const a = Math.floor(i0 + x * perPx), b = Math.max(a + 1, Math.floor(i0 + (x + 1) * perPx));
+      const a = Math.floor(at(x)), b = Math.max(a + 1, Math.floor(at(x + 1)));
       let p = 0;
       for (let i = a; i < b && i < peaks.length; i++) if (peaks[i] > p) p = peaks[i];
       const bh = Math.max(1, p * (h - 4));
@@ -558,10 +559,10 @@ export class Timeline {
       let start = o.start + dt;
       if (this.snap) { const s = this._snapTime(start, [clip.id]); if (s !== start) { start = s; snapAt = s; } }
       const gap = store.gapAt(o.trackId!, o.start, [clip.id]) || { lo: 0 };
-      const minStart = Math.max(gap.lo, 0, o.start - o.offset);
+      const minStart = Math.max(gap.lo, 0, o.kind === 'media' && store.clipKind(clip) !== 'image' ? o.start + localAt(o, 0) : -Infinity);
       start = clamp(start, minStart, end - MIN_CLIP);
       if (Math.abs(start - (snapAt ?? start)) > 1e-6) snapAt = null;
-      clip.start = start; clip.offset = o.offset + (start - o.start); clip.duration = end - start;
+      clip.start = start; if (o.kind === 'media') Object.assign(clip, afterCut(o, start - o.start)); clip.duration = end - start;
     } else {
       let end = o.start + o.duration + dt;
       if (this.snap) { const s = this._snapTime(end, [clip.id]); if (s !== end) { end = s; snapAt = s; } }

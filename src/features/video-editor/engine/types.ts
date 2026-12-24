@@ -53,6 +53,23 @@ export interface AudioFx {
   pan: number;
 }
 
+export type SpeedCurveKey = 'none' | 'montage' | 'hero' | 'bullet' | 'jumpCut' | 'flashIn' | 'flashOut';
+export type CanvasFill = 'none' | 'blur' | 'color';
+export type MaskType = 'none' | 'linear' | 'mirror' | 'circle' | 'rect' | 'heart' | 'star';
+export type VideoEffect =
+  | 'none' | 'glitch' | 'rgbSplit' | 'vhs' | 'grain' | 'oldFilm' | 'shake' | 'zoomPulse' | 'flash'
+  | 'lightLeak' | 'waves' | 'mirror' | 'kaleidoscope' | 'mosaic' | 'neon';
+export type TextAnimIn = 'none' | 'typewriter' | 'words' | 'fadeUp' | 'pop' | 'bounce' | 'slide' | 'blur' | 'drop';
+export type TextAnimOut = 'none' | 'typewriter' | 'fadeDown' | 'shrink' | 'slide' | 'blur' | 'fall';
+export type TextAnimLoop = 'none' | 'pulse' | 'wave' | 'shake' | 'swing' | 'blink' | 'rainbow' | 'karaoke';
+
+/** Green screen: pixels near `color` become transparent. similarity / smooth / spill in 0…100. */
+export interface ChromaKey { on: boolean; color: string; similarity: number; smooth: number; spill: number }
+/** Shape mask in % of the (cropped) picture: centre, size, turn in degrees and soft edge. */
+export interface Mask { type: MaskType; x: number; y: number; width: number; height: number; rotation: number; feather: number; invert: boolean }
+/** A moving picture effect; intensity 0…100, speed 1 = normal. */
+export interface Vfx { type: VideoEffect; intensity: number; speed: number }
+
 /** A named point (or range) on the timeline. */
 export interface Marker { id: string; time: number; duration: number; name: string; color: string; comment: string }
 
@@ -100,6 +117,17 @@ export interface Clip {
   grade: Grade;
   /** Audio effects (clips with sound). */
   audioFx: AudioFx;
+  /** Playback speed and its curve – see engine/speed.ts for what curveFrom / curveSpan mean. */
+  speed: number; speedCurve: SpeedCurveKey; curveFrom: number; curveSpan: number;
+  /** Keep the voice's pitch when the speed changes. */
+  keepPitch: boolean;
+  /** Set on a clip that plays a reversed copy: the original media and the stretch of it that was reversed. */
+  reversedFrom: { mediaId: string; offset: number; length: number } | null;
+  /** What fills the frame behind a picture that does not cover it. */
+  canvasFill: CanvasFill; canvasColor: string;
+  chroma: ChromaKey; mask: Mask; vfx: Vfx;
+  /** Text animation: in and out with their length in seconds, and one that runs throughout. */
+  animIn: TextAnimIn; animInDur: number; animOut: TextAnimOut; animOutDur: number; animLoop: TextAnimLoop; highlightColor: string;
 }
 
 export interface Project {

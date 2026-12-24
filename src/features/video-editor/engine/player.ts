@@ -5,6 +5,9 @@ import { Grader } from './grade';
 import { LoudnessMeter } from './loudness';
 import { ensureFont } from './fonts';
 import { animatedAt } from './keyframes';
+import { rateAt, sourceAt } from './speed';
+import { PixelFx, pixelFxActive } from './pixelfx';
+import { graphemes, textFrame, type GlyphFx, type TextFrame } from './textanim';
 import type { Clip, Track, TransitionType } from './types';
 
 export interface MediaNode {
@@ -137,6 +140,8 @@ export class Player extends Emitter {
   private _reflCanvas: HTMLCanvasElement | null = null;
   private _magCanvas: HTMLCanvasElement | null = null;
   private _grader: Grader | null | undefined;
+  private _pixelFx: PixelFx | null | undefined;
+  private _fillCanvas: HTMLCanvasElement | null = null;
   constructor(store: Store, canvas: HTMLCanvasElement, host: HTMLElement) {
     super();
     this.store = store;
@@ -403,7 +408,7 @@ export class Player extends Emitter {
       const e = ext.get(clip.id);
       const extended = e && t >= end && t < e.until;
       const active = (t >= clip.start && t < end) || extended;
-      const localT = clip.offset + (t - clip.start);
+      const localT = sourceAt(clip, t - clip.start);
       this._routeFx(n, clip);
       if (active) {
         let g = this._clipGain(clip, track, extended ? end - 1e-6 : t, solo);
@@ -414,6 +419,9 @@ export class Player extends Emitter {
         if (n.gain) n.gain.gain.setTargetAtTime(g, now, 0.005);
         // a clip extended by a transition may run past the end of its media: hold the last frame instead of looping
         const pastEnd = isFinite(el.duration) && localT >= el.duration - 0.01;
+        const rate = rateAt(clip, t - clip.start);
+        if (Math.abs(el.playbackRate - rate) > 0.005) el.playbackRate = rate;
+        if (el.preservesPitch !== clip.keepPitch) el.preservesPitch = clip.keepPitch;
         if (this.playing) {
           if (el.paused) {
             if (!pastEnd) {
@@ -424,7 +432,7 @@ export class Player extends Emitter {
                 else if (err?.name === 'NotSupportedError') this.warn('media', { name: clip.name || '' });
               });
             }
-          } else if (!pastEnd && Math.abs(el.currentTime - localT) > DRIFT_TOLERANCE) {
+          } else if (!pastEnd && Math.abs(el.currentTime - localT) > DRIFT_TOLERANCE * Math.max(1, rate)) {
             el.currentTime = localT;
           }
         } else {
@@ -712,7 +720,7 @@ export class Player extends Emitter {
     const fx = next ? this._outgoingFx(next, t) : this._transitionFx(source, t);
     const trackOpacity = this.store.getTrack(source.trackId)?.opacity ?? 1;
     const clip = animatedAt(source, t);
-    if (clip.kind === 'text') { this._drawText(clip, dest, forceContain, fx, trackOpacity); return; }
+    if (clip.kind === 'text') { this._drawText(clip, dest, forceContain, fx, trackOpacity, t - clip.start); return; }
     if (clip.kind === 'magnifier') { this._drawMagnifier(clip, dest, forceContain, fx, trackOpacity); return; }
     const geo = this._mediaGeom(clip, dest, forceContain);
     if (!geo) return;
@@ -726,6 +734,13 @@ export class Player extends Emitter {
       if (graded) { const k = graded.width / geo.nw; src = graded; sx *= k; sy *= k; sw *= k; sh *= k; }
     }
     const g = this.ctx2d;
+    if (clip.canvasFill !== 'none' && !forceContain) this._drawFill(clip, geo, src, sx, sy, sw, sh, dest, clamp(clip.opacity * trackOpacity * fx.alpha, 0, 1));
+    if (pixelFxActive(clip)) {
+      if (this._pixelFx === undefined) this._pixelFx = PixelFx.create();
+      const W = src === geo.el ? geo.nw : (src as HTMLCanvasElement).width, H = src === geo.el ? geo.nh : (src as HTMLCanvasElement).height;
+      const done = this._pixelFx?.apply(src as TexImageSource, W, H, { x: sx / W, y: sy / H, w: sw / W, h: sh / H }, clip, t - clip.start) ?? null;
+      if (done) { const k = done.width / W; src = done; sx *= k; sy *= k; sw *= k; sh *= k; }
+    }
     g.save();
     g.globalAlpha = clamp(clip.opacity * trackOpacity * fx.alpha, 0, 1);
     if (g.globalAlpha <= 0.001) { g.restore(); return; }
@@ -757,6 +772,32 @@ export class Player extends Emitter {
         g.fillStyle = fx.overlay.color;
         g.fillRect(r.x, r.y, r.w, r.h);
       }
+    } catch { /* frame not ready */ }
+    g.restore();
+  }
+
+  /** Fills the frame behind a picture that leaves it partly empty: a colour, or the picture itself, blown up and blurred. */
+  _drawFill(clip: Clip, geo: MediaGeom, src: CanvasImageSource, sx: number, sy: number, sw: number, sh: number, dest: Rect, alpha: number) {
+    const g = this.ctx2d;
+    g.save();
+    g.globalAlpha = alpha;
+    if (clip.canvasFill === 'color') { g.fillStyle = clip.canvasColor || '#000'; g.fillRect(dest.x, dest.y, dest.w, dest.h); g.restore(); return; }
+    // drawn tiny and enlarged in two smooth steps: a strong blur that costs nothing and needs no filter support
+    const c = (this._fillCanvas ||= document.createElement('canvas'));
+    const w = 48, h = Math.max(8, Math.round((48 * dest.h) / dest.w));
+    if (c.width !== w * 5 || c.height !== h) { c.width = w * 5; c.height = h; }
+    const cg = c.getContext('2d')!;
+    const k = Math.max(w / geo.crop.w, h / geo.crop.h), dw = geo.crop.w * k, dh = geo.crop.h * k;
+    cg.imageSmoothingEnabled = true; cg.imageSmoothingQuality = 'high';
+    try {
+      cg.save(); cg.beginPath(); cg.rect(0, 0, w, h); cg.clip();
+      cg.drawImage(src, sx, sy, sw, sh, (w - dw) / 2, (h - dh) / 2, dw, dh); cg.restore();
+      cg.drawImage(c, 0, 0, w, h, w * 2, 0, w / 4, h / 4);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      if ('filter' in g) g.filter = `blur(${Math.round(dest.w / 60)}px) brightness(80%)`;
+      const pad = dest.w / 24;
+      g.beginPath(); g.rect(dest.x, dest.y, dest.w, dest.h); g.clip();
+      g.drawImage(c, 0, 0, w, h, dest.x - pad, dest.y - pad, dest.w + pad * 2, dest.h + pad * 2);
     } catch { /* frame not ready */ }
     g.restore();
   }
@@ -854,7 +895,7 @@ export class Player extends Emitter {
   }
 
   /** Background box, outline and fill of a text block, in absolute coordinates of `g`. */
-  _paintText(g: CanvasRenderingContext2D, clip: Clip, L: TextLayout, withShadow: boolean) {
+  _paintText(g: CanvasRenderingContext2D, clip: Clip, L: TextLayout, withShadow: boolean, glyph: TextFrame['glyph'] = null) {
     if (clip.bgEnabled) {
       g.fillStyle = hexToRgba(clip.bgColor || '#000000', clip.bgOpacity ?? 0.6);
       g.fillRect(L.left - L.pad, L.cy - L.blockH / 2 - L.pad * 0.6, L.blockW + L.pad * 2, L.blockH + L.pad * 1.2);
@@ -866,6 +907,7 @@ export class Player extends Emitter {
       g.shadowOffsetY = L.fontPx * (clip.shadowY ?? 4) / 100;
     }
     const align: CanvasTextAlign = clip.align || 'center';
+    if (glyph) { this._paintGlyphs(g, clip, L, align, glyph); g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetX = 0; g.shadowOffsetY = 0; return; }
     g.textAlign = align;
     const ax = align === 'left' ? L.left : align === 'right' ? L.left + L.blockW : L.cx;
     L.lines.forEach((line, i) => {
@@ -880,24 +922,68 @@ export class Player extends Emitter {
     g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetX = 0; g.shadowOffsetY = 0;
   }
 
+  /** The text letter by letter, for animations that move or colour letters on their own. */
+  _paintGlyphs(g: CanvasRenderingContext2D, clip: Clip, L: TextLayout, align: CanvasTextAlign, glyph: NonNullable<TextFrame['glyph']>) {
+    const lines = L.lines.map(graphemes);
+    const n = lines.reduce((s, l) => s + l.length, 0);
+    const words = Math.max(1, L.lines.reduce((s, l) => s + (l.match(/\S+/g)?.length ?? 0), 0));
+    const base = g.globalAlpha;
+    let i = 0, word = -1;
+    g.textAlign = 'left';
+    lines.forEach((line, row) => {
+      const width = g.measureText(L.lines[row]).width;
+      const x0 = align === 'left' ? L.left : align === 'right' ? L.left + L.blockW - width : L.cx - width / 2;
+      const y = L.cy - L.blockH / 2 + L.lh * (row + 0.5);
+      let before = '', gap = true;
+      for (const ch of line) {
+        const blank = /^\s+$/.test(ch);
+        if (!blank && gap) word++;
+        gap = blank;
+        const f: GlyphFx = glyph({ i, n, word: Math.max(0, word), words });
+        i++;
+        // measured as part of the line, so kerning puts it where plain text would
+        const x = x0 + g.measureText(before).width;
+        before += ch;
+        if (blank || f.alpha <= 0.001) continue;
+        const w = g.measureText(ch).width;
+        g.save();
+        g.globalAlpha = base * f.alpha;
+        g.translate(x + w / 2, y + f.dy * L.fontPx);
+        if (f.scale !== 1) g.scale(f.scale, f.scale);
+        if (clip.outlineWidth > 0) { g.lineJoin = 'round'; g.lineWidth = L.fontPx * (clip.outlineWidth / 100) * 2; g.strokeStyle = clip.outlineColor || '#000'; g.strokeText(ch, -w / 2, 0); }
+        g.fillStyle = f.color ?? (clip.color || '#fff');
+        g.fillText(ch, -w / 2, 0);
+        g.restore();
+      }
+    });
+  }
+
   /** Render a text layer clip with optional background box, outline, shadow, reflection and transitions. */
-  _drawText(clip: Clip, dest: Rect, forceContain: boolean, fx: TransitionFx, trackOpacity = 1) {
+  _drawText(clip: Clip, dest: Rect, forceContain: boolean, fx: TransitionFx, trackOpacity = 1, local = 0) {
     const L = this._textLayout(clip, dest, forceContain);
     if (!L) return;
     const g = this.ctx2d;
     const dip = fx.overlay ? 1 - fx.overlay.alpha : 1;
-    const alpha = clamp(clip.opacity * trackOpacity * fx.alpha * dip, 0, 1);
+    const anim = textFrame(clip, local);
+    const alpha = clamp(clip.opacity * trackOpacity * fx.alpha * dip * (anim?.alpha ?? 1), 0, 1);
     if (alpha <= 0.001) return;
     g.save();
     g.globalAlpha = alpha;
     this._setBlend(g, clip);
     g.beginPath(); g.rect(dest.x, dest.y, dest.w, dest.h); g.clip();
     this._applyFx(g, fx, dest);
+    if (anim) {
+      g.translate(L.cx + anim.dx * L.fontPx, L.cy + anim.dy * L.fontPx);
+      if (anim.rotate) g.rotate(anim.rotate);
+      if (anim.scale !== 1) g.scale(anim.scale, anim.scale);
+      g.translate(-L.cx, -L.cy);
+      if (anim.blur > 0.01) fx = { ...fx, blur: fx.blur + (anim.blur * L.fontPx) / (dest.w / 1920) };
+    }
     this._orient(g, L.bx + L.bw / 2, L.by + L.bh / 2, forceContain ? 0 : clip.rotation, clip.flipH, clip.flipV);
     this._setFilter(g, clip, fx, dest);
     if (clip.reflection && (clip.reflectionOpacity ?? 0) > 0) this._paintReflection(g, clip, L);
     this._setTextStyle(g, clip, L.fontPx);
-    this._paintText(g, clip, L, true);
+    this._paintText(g, clip, L, true, anim?.glyph ?? null);
     g.restore();
   }
 
