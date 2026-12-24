@@ -58,7 +58,9 @@ export function RestoreBanner() {
         if (c.kind !== 'media') return true;
         const id = c.mediaId ? map.get(c.mediaId) : undefined;
         if (!id) { dropped++; return false; }
-        c.mediaId = id; return true;
+        c.mediaId = id;
+        if (c.reversedFrom) { const from = map.get(c.reversedFrom.mediaId); c.reversedFrom = from ? { ...c.reversedFrom, mediaId: from } : null; }
+        return true;
       });
       store.loadProject(project);
       toast.success(t('autosave.restored', { n: project.clips.length }));

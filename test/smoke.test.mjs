@@ -1646,8 +1646,11 @@ try {
       // an HLS address in a browser without native HLS cannot be framed, and says why
       await tv3.click('.channel-row >> text=Kapali HLS');
       // the previous channel's error panel is still up for a moment: wait for this channel's own
-      await tv3.waitForFunction(() => document.getElementById('playerTitle')?.textContent === 'Kapali HLS' && !!document.querySelector('#playerError #btnFrame'), null, { timeout: 30000 });
-      const hlsFrame = await tv3.evaluate(() => ({ native: !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'), disabled: document.getElementById('btnFrame')?.disabled, note: document.getElementById('frameUnavailable')?.textContent ?? '' }));
+      const hlsFrame = await (await tv3.waitForFunction(() => {
+        const btn = document.querySelector('#playerError #btnFrame');
+        // read in the same moment the panel is seen: it can be redrawn right after
+        return btn && document.getElementById('playerTitle')?.textContent === 'Kapali HLS' && { native: !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'), disabled: btn.disabled, note: document.getElementById('frameUnavailable')?.textContent ?? '' };
+      }, null, { timeout: 30000 })).jsonValue();
       check('a failed channel can be tried in a frame on the page, which plays a web-player page',
         offered.buttons === 3 && offered.disabled === false && !!inFrame && inFrame.t > 0.5 && inFrame.w === 640 && !closed.frame && closed.error
           && (hlsFrame.native ? hlsFrame.disabled === false : hlsFrame.disabled === true && /HLS/.test(hlsFrame.note)),

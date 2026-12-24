@@ -10,14 +10,16 @@ import { RESOLUTIONS, TRANSITION_GROUPS, FONT_GROUPS, MARKER_COLORS, audioFxActi
 import { cuesFromClips, downloadText, formatCaptions } from '../engine/captions';
 import { CURVE_PRESETS, GRADE_PRESETS } from '../engine/grade';
 import { AUDIO_FX_PRESETS } from '../engine/audiofx';
+import { localAt } from '../engine/speed';
 import { CurveEditor } from './CurveEditor';
+import { CanvasSection, PixelFxSection, SpeedSection, TextAnimSection } from './CapcutSections';
 import { autosaveEnabled, clearSession } from '../engine/autosave';
 import { customFonts, ensureFont, onFontsChange, registerFontFile } from '../engine/fonts';
 import type { AudioFx, BlendMode, Clip, Curves, Grade, Marker, KeyframeEase, MagnifierShape, Track, TransitionType } from '../engine/types';
 import { KEYFRAME_EASES, MOTION_PRESETS, animatedAt, keyedPatch, keyframeIndexAt, presetKeyframes, removeKeyframe, setKeyframe, toggleAnimation, type MotionPreset } from '../engine/keyframes';
 import { cn } from '@/lib/utils';
 
-export interface InspectorActions { split: () => void; duplicate: () => void; detachAudio: () => void; deleteSelected: () => void }
+export interface InspectorActions { split: () => void; duplicate: () => void; detachAudio: () => void; deleteSelected: () => void; reverse: () => void; freeze: () => void; beats: () => void }
 
 function NumberInput({ value, min, max, step = 0.01, onChange }: { value: number; min?: number; max?: number; step?: number; onChange: (v: number) => void }) {
   return (
@@ -99,7 +101,10 @@ function ClipInspector({ clip: c, actions }: { clip: Clip; actions: InspectorAct
   return (
     <>
       {isText ? (
-        <TextInspector clip={c} upd={upd} live={live} commit={commit} />
+        <>
+          <TextInspector clip={c} upd={upd} live={live} commit={commit} />
+          <TextAnimSection clip={c} upd={upd} live={live} commit={commit} />
+        </>
       ) : isMag ? (
         <MagnifierInspector clip={c} upd={upd} live={live} commit={commit} />
       ) : (
@@ -113,14 +118,17 @@ function ClipInspector({ clip: c, actions }: { clip: Clip; actions: InspectorAct
       <div className="grid grid-cols-2 gap-2.5">
         <Field label={t('inspector.start')}><NumberInput value={c.start} min={0} onChange={(v) => { const pos = store.findPlacement(c.trackId!, v, c.duration, [c.id]); if (pos != null) upd({ start: pos }); }} /></Field>
         <Field label={t('inspector.duration')}><NumberInput value={c.duration} min={0.05} max={store.maxClipDuration(c)} onChange={(v) => { const gap = store.gapAt(c.trackId!, c.start, [c.id]); const maxD = Math.min(store.maxClipDuration(c), gap ? gap.hi - c.start : Infinity); upd({ duration: clamp(v, 0.05, maxD) }); }} /></Field>
-        {m && m.kind !== 'image' && <Field label={t('inspector.offset')}><NumberInput value={c.offset} min={0} max={Math.max(0, m.duration - 0.05)} onChange={(v) => { const off = clamp(v, 0, m.duration - 0.05); upd({ offset: off, duration: Math.min(c.duration, m.duration - off) }); }} /></Field>}
+        {m && m.kind !== 'image' && <Field label={t('inspector.offset')}><NumberInput value={c.offset} min={0} max={Math.max(0, m.duration - 0.05)} onChange={(v) => { const off = clamp(v, 0, m.duration - 0.05); upd({ offset: off, duration: Math.min(c.duration, Math.max(0.05, localAt({ ...c, offset: off }, m.duration))) }); }} /></Field>}
       </div>
+
+      {m && m.kind !== 'image' && <SpeedSection clip={c} upd={upd} onReverse={actions.reverse} onFreeze={actions.freeze} />}
 
       {m && m.kind !== 'image' && (
         <>
           <SectionTitle>{t('inspector.audioSection')}</SectionTitle>
           <RangeField label={t('inspector.volume')} value={c.volume} min={0} max={2} step={0.01} unit="%" onChange={(v) => live({ volume: v })} onCommit={commit} />
-          <div className="flex gap-1.5"><Toggle on={c.muted} onClick={() => upd({ muted: !c.muted })}>🔇 {t('inspector.muted')}</Toggle></div>
+          <div className="flex gap-1.5"><Toggle on={c.muted} onClick={() => upd({ muted: !c.muted })}>🔇 {t('inspector.muted')}</Toggle>
+            {m.peaks && <Button id="btnBeats" size="xs" variant="outline" title={t('beats.hint')} onClick={actions.beats}>♫ {t('beats.action')}</Button>}</div>
           <div className="grid grid-cols-2 gap-2.5">
             <Field label={t('inspector.fadeIn')}><NumberInput value={c.fadeIn} min={0} max={c.duration} step={0.1} onChange={(v) => upd({ fadeIn: clamp(v, 0, c.duration) })} /></Field>
             <Field label={t('inspector.fadeOut')}><NumberInput value={c.fadeOut} min={0} max={c.duration} step={0.1} onChange={(v) => upd({ fadeOut: clamp(v, 0, c.duration) })} /></Field>
@@ -159,8 +167,10 @@ function ClipInspector({ clip: c, actions }: { clip: Clip; actions: InspectorAct
               ] as [string, Partial<Clip>][]).map(([k, p]) => <Button key={k} size="xs" variant="outline" onClick={() => updA(isText || isMag ? { x: p.x, y: p.y } : { ...p, fit: 'contain' })}>{t(k)}</Button>)}
             </div>
           </Field>
+          {c.kind === 'media' && <CanvasSection clip={c} upd={upd} live={live} commit={commit} />}
           <CropRotateSection clip={c} rotation={a.rotation} upd={upd} updA={updA} liveA={liveA} live={live} commit={commit} />
           <EffectsSection clip={c} upd={upd} live={live} commit={commit} />
+          {c.kind === 'media' && <PixelFxSection clip={c} upd={upd} live={live} commit={commit} />}
           {c.kind === 'media' && <ColorSection clip={c} upd={upd} live={live} commit={commit} />}
           <AnimationSection clip={c} time={time} upd={upd} />
           <TransitionSection clip={c} upd={upd} />

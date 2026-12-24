@@ -45,6 +45,11 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | **Ripple düzenleme** | **Ripple Sil** (Shift+Delete: silinen klibin boşluğu kapanır), **Boşluğu Kapat**, **Q / W** ile oynatma kafasına kadar ripple kırpma, **Ctrl+K** ile tüm kanallarda kesme. |
 | **Üç noktalı düzenleme** | Import Oynatıcı'da **I / O** ile giriş/çıkış işaretlenir; **Ekle** (`,`) aralığı oynatma kafasına yerleştirip sonrasını tüm açık kanallarda iter, **Üzerine yaz** (`.`) hedef kanaldakinin yerine koyar. Zaman çizelgesinde de I / O işaretlenir (son kullanılan monitöre göre); her iki In/Out varsa süreyi zaman çizelgesi aralığı belirler. **Kaldır** (`;`) aralığı boşluk bırakarak, **Çıkar** (`'`) boşluğu kapatarak siler; Alt+X işaretleri temizler. Her düzenleme tek Geri Al adımıdır. |
 | **Otomatik kayıt ve kurtarma** | Her değişiklikten yaklaşık 1 sn sonra proje ve medya dosyaları tarayıcının IndexedDB deposuna yazılır (üst çubukta "Otomatik kaydedildi 12:03"); sekme kapanır, çöker ya da sayfa yenilenirse bir sonraki açılışta "Son oturum bulundu – Geri yükle" bandı çıkar. Özellikler panelinden kapatılabilir veya kayıtlı oturum silinebilir; hiçbir şey sunucuya gönderilmez. |
+| **Hız ve hız eğrisi** | 0,1×–10× hız, ses perdesini koruma, 6 hazır hız eğrisi (montaj, kahraman anı, mermi, atlama, hızlı giriş/çıkış). Süre değişince kanaldaki sonraki klipler birlikte kayar; bölünen ve kırpılan parçalar aynı kareleri gösterir. **Ters oynat** klibin kullanılan bölümünü ffmpeg.wasm ile ters yazar (uzun kliplerde önce bölmek gerekir); **Kareyi dondur** oynatma kafasındaki kareyi 3 sn tutar. |
+| **Tuval ve en-boy oranı** | Önizlemenin altından 16:9, 9:16, 1:1, 4:5, 4:3, 21:9; kareyi doldurmayan görüntünün arkasında bulanık kopyası veya düz renk. |
+| **Video efektleri, yeşil perde, maske** | 14 hareketli efekt (glitch, RGB ayrışma, VHS, gren, eski film, sarsıntı, ritmik zoom, flaş, ışık sızması, dalga, ayna, kaleydoskop, mozaik, neon), renk benzerliği/kenar/taşma ayarlı chroma key, 6 maske şekli (yumuşak kenar, ters çevirme). WebGL2 gerekir; önizleme ve dışa aktarım aynıdır. |
+| **Yazı animasyonu ve çıkartmalar** | 8 giriş, 6 çıkış, 7 sürekli animasyon (daktilo, kelime kelime, harf harf, dalga, gökkuşağı, karaoke kelime vurgusu…), 8 tek tıkla yazı stili, 48 emoji çıkartması. |
+| **Ritim işaretleme** | Klibin sesindeki vuruşları bulup zaman çizelgesine işaretçi koyar; klipler işaretçilere yapışır. |
 | **Altyazı (SRT / WebVTT)** | "Altyazı" düğmesiyle SRT veya VTT dosyası yeni bir altyazı kanalına (her satır bir yazı klibi, altyazı biçiminde) aktarılır; bir kanalın yazı klipleri Özellikler panelinden SRT veya WebVTT olarak dışa aktarılır. Dışa aktarılan videoya yakılmış olarak çıkar. |
 | **Dışa aktarma** | WebM (VP9/VP8 + Opus) ya da tarayıcı destekliyorsa MP4 (H.264 + AAC); yalnızca ses (Opus / AAC). Çözünürlük (1080p, 720p, 4K, dikey, kare, özel), kare hızı, bit hızı, ilerleme çubuğu, önizleme ve indirme. WebM çıktısına süre bilgisi otomatik eklenir. |
 | **Dockable paneller** | İçe Aktarılan Medya, Composer / Editör, Özellikler, Import Oynatıcı ve Zaman Çizelgesi birer panel: sekmesinden tutup başka bir kenara sürüklenebilir, üst üste sekme hâline getirilebilir, kenarlarından boyutlandırılabilir, kapatılıp **Yerleşim** menüsünden geri açılabilir. Düzen tarayıcıda saklanır, menü geçişlerinde ve yeniden açılışta korunur; tek tıkla varsayılana dönülür. |
@@ -197,6 +202,11 @@ src/features/video-editor/         ▶ ÖZELLİK MODÜLÜ (host uygulamaya kopya
   engine/loudness.ts               EBU R128 / BS.1770 ses yüksekliği ölçümü
   engine/audiofx.ts                Klip ses efektleri zinciri (Web Audio)
   engine/autosave.ts               Otomatik kayıt ve kurtarma (IndexedDB)
+  engine/speed.ts                  Hız ve hız eğrisi: klip zamanı ↔ kaynak zamanı
+  engine/reverse.ts                Ters oynatma (ffmpeg.wasm)
+  engine/pixelfx.ts                Video efektleri, chroma key ve maskeler (WebGL2)
+  engine/textanim.ts               Yazı animasyonları, stiller ve çıkartmalar
+  engine/beats.ts                  Vuruş bulma
   engine/captions.ts               SRT / WebVTT okuma ve yazma
   engine/timeline.ts               Zaman çizelgesi DOM motoru (cetvel, sürükleme/kırpma/yapışma) – React ref ile sarılır
   engine/exporter.ts               MediaRecorder tabanlı dışa aktarma
