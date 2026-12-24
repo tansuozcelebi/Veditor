@@ -9,13 +9,15 @@ import { Preview } from './Preview';
 import { Inspector } from './Inspector';
 import { SourcePlayer } from './SourcePlayer';
 import { TimelinePanel } from './TimelinePanel';
+import { ScopesPanel } from './ScopesPanel';
 import { useI18n } from '../hooks/useEditor';
 import { t as translate } from '../engine/i18n';
+import { cn } from '@/lib/utils';
 
 /** Where the arrangement is remembered. Bump the suffix when the set of panels changes. */
 const LAYOUT_KEY = 'veditor.layout.v1';
 
-export type PanelId = 'library' | 'preview' | 'inspector' | 'source' | 'timeline';
+export type PanelId = 'library' | 'preview' | 'inspector' | 'source' | 'timeline' | 'scopes';
 
 /** The props each panel needs; they come from the editor shell, not from dockview's serialized state. */
 export interface DockPanelProps {
@@ -36,7 +38,7 @@ function usePanelProps(): DockPanelProps {
 
 /** Panel titles follow the interface language. */
 const PANEL_TITLE: Record<PanelId, string> = {
-  library: 'library.title', preview: 'panel.preview', inspector: 'inspector.title', source: 'source.title', timeline: 'panel.timeline',
+  library: 'library.title', preview: 'panel.preview', inspector: 'inspector.title', source: 'source.title', timeline: 'panel.timeline', scopes: 'scopes.title',
 };
 
 function LibraryPanel() { return <MediaLibrary {...usePanelProps().library} />; }
@@ -44,8 +46,9 @@ function PreviewPanel() { return <Preview {...usePanelProps().preview} />; }
 function InspectorPanel() { return <Inspector {...usePanelProps().inspector} />; }
 function SourcePanel() { return <SourcePlayer {...usePanelProps().source} />; }
 function TimelineDockPanel() { return <TimelinePanel {...usePanelProps().timeline} />; }
+function ScopesDockPanel() { return <ScopesPanel />; }
 
-const components = { library: LibraryPanel, preview: PreviewPanel, inspector: InspectorPanel, source: SourcePanel, timeline: TimelineDockPanel };
+const components = { library: LibraryPanel, preview: PreviewPanel, inspector: InspectorPanel, source: SourcePanel, timeline: TimelineDockPanel, scopes: ScopesDockPanel };
 
 /** The arrangement a first-time user sees: settings and the source monitor on the left. */
 function buildDefaultLayout(api: DockviewApi) {
@@ -55,6 +58,8 @@ function buildDefaultLayout(api: DockviewApi) {
   api.addPanel({ id: 'source', component: 'source', title: translate(PANEL_TITLE.source), position: { referencePanel: 'inspector', direction: 'below' }, initialHeight: 300 });
   api.addPanel({ id: 'library', component: 'library', title: translate(PANEL_TITLE.library), position: { referencePanel: 'preview', direction: 'right' }, initialWidth: 300 });
   api.addPanel({ id: 'timeline', component: 'timeline', title: translate(PANEL_TITLE.timeline), position: { direction: 'below' }, initialHeight: 320 });
+  // the scopes share the media panel's place, as a tab behind it
+  api.addPanel({ id: 'scopes', component: 'scopes', title: translate(PANEL_TITLE.scopes), position: { referencePanel: 'library', direction: 'within' }, inactive: true });
   // initialWidth/initialHeight only reserve space while the grid is being built – on a reset the
   // existing grid redistributes them – so the final proportions are set explicitly.
   api.getPanel('inspector')?.group.api.setSize({ width: 330 });
@@ -68,7 +73,8 @@ function buildDefaultLayout(api: DockviewApi) {
 function ensureAllPanels(api: DockviewApi) {
   for (const id of Object.keys(PANEL_TITLE) as PanelId[]) {
     if (api.getPanel(id)) continue;
-    api.addPanel({ id, component: id, title: translate(PANEL_TITLE[id]), position: { direction: id === 'timeline' ? 'below' : 'right' }, inactive: true });
+    const beside = id === 'scopes' ? api.getPanel('library') : undefined;
+    api.addPanel({ id, component: id, title: translate(PANEL_TITLE[id]), position: beside ? { referencePanel: 'library', direction: 'within' } : { direction: id === 'timeline' ? 'below' : 'right' }, inactive: true });
   }
 }
 
@@ -90,8 +96,15 @@ export interface DockHandle {
 export function LayoutMenu({ dock }: { dock: DockHandle | null }) {
   const { t } = useI18n();
   const [, refresh] = useReducer((n: number) => n + 1, 0);
+  // a panel closed with its own × (or dragged back in) must update the ticks too, not only the menu's own toggles
+  useEffect(() => {
+    const api = dock?.api;
+    if (!api) return;
+    const subs = [api.onDidAddPanel(refresh), api.onDidRemovePanel(refresh)];
+    return () => subs.forEach((s) => s.dispose());
+  }, [dock]);
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => { if (open) refresh(); }}>
       <DropdownMenuTrigger asChild>
         <Button id="btnLayout" variant="ghost" size="sm" disabled={!dock} title={t('layout.hint')}><LayoutDashboard /> {t('layout.title')}</Button>
       </DropdownMenuTrigger>
@@ -130,7 +143,8 @@ export function EditorDock({ panels, onHandle, className }: { panels: DockPanelP
     if (!api) return;
     const panel = api.getPanel(id);
     if (panel) { panel.api.close(); return; }
-    api.addPanel({ id, component: id, title: translate(PANEL_TITLE[id]), position: { direction: id === 'timeline' ? 'below' : 'right' } });
+    const beside = id === 'scopes' && api.getPanel('library');
+    api.addPanel({ id, component: id, title: translate(PANEL_TITLE[id]), position: beside ? { referencePanel: 'library', direction: 'within' } : { direction: id === 'timeline' ? 'below' : 'right' } });
   }, []);
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
@@ -179,6 +193,49 @@ export function EditorDock({ panels, onHandle, className }: { panels: DockPanelP
         singleTabMode="fullwidth"
         disableFloatingGroups={false}
       />
+    </PanelPropsContext.Provider>
+  );
+}
+
+/** Panels a phone shows under the preview, one at a time. */
+const MOBILE_TABS: Exclude<PanelId, 'preview'>[] = ['timeline', 'inspector', 'library', 'source', 'scopes'];
+export type MobileTab = (typeof MOBILE_TABS)[number];
+
+const MOBILE_COMPONENTS: Record<MobileTab, () => React.ReactElement> = { timeline: TimelineDockPanel, inspector: InspectorPanel, library: LibraryPanel, source: SourcePanel, scopes: ScopesDockPanel };
+
+/**
+ * The workspace on a phone: docking five panels side by side does not fit a 400-pixel screen, so the
+ * preview keeps the top and the other panels share the rest as tabs. Every panel stays mounted, so a
+ * tab switch keeps the timeline's scroll, the source player and the inspector exactly where they were.
+ */
+export function MobileWorkspace({ panels, tab, onTab, className }: { panels: DockPanelProps; tab: MobileTab; onTab: (tab: MobileTab) => void; className?: string }) {
+  const { t } = useI18n();
+  return (
+    <PanelPropsContext.Provider value={panels}>
+      <div className={cn('flex min-h-0 flex-col', className)} id="mobileWorkspace">
+        <div className="flex h-[36vh] min-h-[200px] shrink-0 flex-col border-b [&>*]:min-h-0 [&>*]:flex-1">
+          <PreviewPanel />
+        </div>
+        <div role="tablist" aria-label={t('panel.mobileTabs')} className="bg-card flex shrink-0 border-b" id="mobileTabs">
+          {MOBILE_TABS.map((id) => (
+            <button
+              key={id} type="button" role="tab" data-tab={id} aria-selected={tab === id}
+              className={cn('text-muted-foreground flex-1 truncate px-1 py-2 text-xs font-medium', tab === id && 'text-foreground shadow-[inset_0_-2px_0_var(--ve-video)]')}
+              onClick={() => onTab(id)}
+            >
+              {t(PANEL_TITLE[id])}
+            </button>
+          ))}
+        </div>
+        {MOBILE_TABS.map((id) => {
+          const Panel = MOBILE_COMPONENTS[id];
+          return (
+            <div key={id} role="tabpanel" className="min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1" style={{ display: tab === id ? 'flex' : 'none' }}>
+              <Panel />
+            </div>
+          );
+        })}
+      </div>
     </PanelPropsContext.Provider>
   );
 }
