@@ -48,7 +48,14 @@ export function startScan(channels: Channel[], {
   threads = DEFAULT_THREADS,
   timeoutMs = DEFAULT_TIMEOUT,
   onProgress,
-}: { threads?: number; timeoutMs?: number; onProgress?: (p: ScanProgress) => void } = {}): ScanHandle {
+  online,
+}: {
+  /**
+   * For a scan nobody asked for: failures are not recorded until one channel has opened or, if none
+   * does, until this says the connection is fine – a dropped connection must not empty the list.
+   */
+  online?: () => Promise<boolean>;
+  threads?: number; timeoutMs?: number; onProgress?: (p: ScanProgress) => void } = {}): ScanHandle {
   const queue = channels.slice();
   const total = queue.length;
   const count = Math.max(1, Math.min(threads, MAX_THREADS, total || 1));
@@ -60,7 +67,10 @@ export function startScan(channels: Channel[], {
   const pending = new Map<string, Channel>();
   const workers: Worker[] = [];
 
+  const held: [string, string][] = [];
+  const release = () => { for (const [id, reason] of held.splice(0)) prefs.markFailed(id, reason); };
   const shutDown = () => {
+    if (held.length && !stopped) void online?.().then((yes) => { if (yes) release(); }, () => { /* offline: nothing was learnt */ });
     for (const w of workers) w.terminate();
     workers.length = 0;
     progress.running = 0;
@@ -85,7 +95,8 @@ export function startScan(channels: Channel[], {
     if (pending.delete(id)) {
       // markPlayable / markFailed both no-op when nothing changes, so a long scan of a settled list
       // writes to storage – and re-renders the viewer – only for the channels that actually moved
-      if (ok) { prefs.markPlayable(id); progress.ok++; } else { prefs.markFailed(id, reason || 'errNetwork'); progress.failed++; }
+      if (ok) { prefs.markPlayable(id); progress.ok++; release(); }
+      else { if (online && !progress.ok) held.push([id, reason || 'errNetwork']); else prefs.markFailed(id, reason || 'errNetwork'); progress.failed++; }
       progress.done++;
       onProgress?.({ ...progress });
     }

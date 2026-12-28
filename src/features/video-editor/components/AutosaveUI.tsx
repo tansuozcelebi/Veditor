@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { useEditor, useI18n } from '../hooks/useEditor';
 import { useImportFiles } from '../hooks/useImportFiles';
 import { clearSession, loadSession, type AutosaveStatus, type SavedSession } from '../engine/autosave';
+import { restoreInto } from '../engine/handoff';
 import { cn } from '@/lib/utils';
 
 const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -46,24 +47,9 @@ export function RestoreBanner() {
     setBusy(true);
     restoring.current = true;
     try {
-      const files = saved.media.map((r) => (r.file instanceof File ? r.file : new File([r.file], r.name, { type: r.type })));
-      const added = await importFiles(files);
-      // match the stored items to the freshly imported ones by name (import order can differ)
-      const pool = [...added];
-      const map = new Map<string, string>();
-      for (const r of saved.media) { const i = pool.findIndex((m) => m.name === r.name); if (i >= 0) { map.set(r.id, pool[i].id); pool.splice(i, 1); } }
-      const project = saved.file.project;
-      let dropped = 0;
-      project.clips = project.clips.filter((c) => {
-        if (c.kind !== 'media') return true;
-        const id = c.mediaId ? map.get(c.mediaId) : undefined;
-        if (!id) { dropped++; return false; }
-        c.mediaId = id;
-        if (c.reversedFrom) { const from = map.get(c.reversedFrom.mediaId); c.reversedFrom = from ? { ...c.reversedFrom, mediaId: from } : null; }
-        return true;
-      });
-      store.loadProject(project);
-      toast.success(t('autosave.restored', { n: project.clips.length }));
+      const dropped = await restoreInto(store, saved, importFiles);
+      if (!dropped) autosave.settle(); // with files missing, the stored session is put on the shelf as it was
+      toast.success(t('autosave.restored', { n: store.project.clips.length }));
       if (dropped) toast.error(t('project.missingDropped', { n: dropped }));
     } finally {
       restoring.current = false;
@@ -72,7 +58,7 @@ export function RestoreBanner() {
       autosave.arm();
     }
   };
-  const discard = async () => { setSaved(null); await clearSession(); autosave.arm(); };
+  const discard = async () => { setSaved(null); await clearSession(); autosave.settle(); autosave.arm(); };
 
   return (
     <div id="restoreBanner" role="status" className="flex flex-wrap items-center gap-2 border-b border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-sm">

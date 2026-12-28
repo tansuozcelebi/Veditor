@@ -18,12 +18,14 @@ import type { Channel } from '../engine/catalog';
  * the player reports every failure to the preference store and this bar offers to leave those out of
  * the list, plus a hide button for one the viewer never wants to see again.
  */
-export function ChannelBar({ channel, index, total, settings, prefsVersion, onPrev, onNext, className }: {
+export function ChannelBar({ channel, index, total, settings, insecure, prefsVersion, onPrev, onNext, className }: {
   channel: Channel | null;
   /** Position of the playing channel in the filtered list, or -1 when it is not in it. */
   index: number;
   total: number;
   settings: ViewSettings;
+  /** Channels this page cannot open because their address is not https. */
+  insecure: number;
   /** Re-renders the bar when a hide or a failure is written – see ChannelList's favoriteVersion. */
   prefsVersion: number;
   onPrev: () => void;
@@ -33,7 +35,7 @@ export function ChannelBar({ channel, index, total, settings, prefsVersion, onPr
   const { t } = useI18n();
   const hidden = channel ? prefs.isHidden(channel.key) : false;
   const failure = channel ? prefs.failureOf(channel.key) : null;
-  const marked = prefs.unplayableCount();
+  const marked = prefs.unplayableCount() + insecure;
 
   return (
     <div

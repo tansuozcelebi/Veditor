@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Menu, RefreshCw, Radar, Square, Tv, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
@@ -7,21 +7,34 @@ import { cn } from '@/lib/utils';
 import { ChannelBar } from './ChannelBar';
 import { ChannelList } from './ChannelList';
 import { FilterBar } from './FilterBar';
+import { LayoutBar } from './LayoutBar';
 import { StreamPlayer, type ErrorKind } from './StreamPlayer';
+import type { CountryCount } from './GlobeView';
 import { DEFAULT_SOURCES, facets as buildFacets, loadCatalog, type Catalog, type CatalogSources, type Channel, type LoadProgress } from '../engine/catalog';
-import { DEFAULT_SETTINGS, prefs, type ViewSettings } from '../engine/prefs';
+import { DEFAULT_SETTINGS, PANEL_WIDTH, prefs, type ViewSettings } from '../engine/prefs';
 import { canScan, DEFAULT_THREADS, startScan, type ScanHandle, type ScanProgress } from '../engine/prober';
 import { useI18n } from '../engine/i18n';
 import { introPage } from '../engine/motion';
+import { loadRadio, withRadio } from '../engine/radio';
+import { hasWebGL } from '../engine/webgl';
+
+// three.js comes with the globe only, and only where it can be drawn
+const GlobeView = lazy(() => import('./GlobeView'));
+/** A secure page may not load a stream from an insecure address, so such a channel can never open here. */
+const insecureHere = (c: Channel) => location.protocol === 'https:' && /^http:/i.test(c.url);
+/** How many of a country's channels are tried by themselves when it is chosen on the globe. */
+const AUTO_CHECK_MAX = 300;
 
 export interface IptvViewerProps {
   /** Where the playlist and the metadata come from; defaults to iptv-org. */
   sources?: CatalogSources;
   /** Offered on a finished recording – the host decides what "open in the editor" means. */
-  onRecorded?: (file: File) => void | Promise<void>;
+  /** Resolve to false when the user decided against it. */
+  onRecorded?: (file: File) => void | boolean | Promise<void | boolean>;
   className?: string;
 }
 
+const clampWidth = (w: number) => Math.round(Math.max(PANEL_WIDTH.min, Math.min(PANEL_WIDTH.max, window.innerWidth * 0.6, w)));
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
 function sortChannels(list: Channel[], sort: ViewSettings['sort'], recents: string[]): Channel[] {
@@ -59,11 +72,11 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
   const [scan, setScan] = useState<ScanProgress | null>(null);
   const scanRef = useRef<ScanHandle | null>(null);
   const [wide, setWide] = useState(() => typeof matchMedia === 'function' ? matchMedia('(min-width: 901px)').matches : true);
-  const [filtersOpen, setFiltersOpen] = useState(wide);
+  const [filtersOpen, setFiltersOpen] = useState(wide && settings.filtersOpen);
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
     const mq = matchMedia('(min-width: 901px)');
-    const apply = () => { setWide(mq.matches); setFiltersOpen(mq.matches); };
+    const apply = () => { setWide(mq.matches); setFiltersOpen(mq.matches && prefs.settings().filtersOpen); };
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, []);
@@ -87,36 +100,75 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
     searchTimer.current = setTimeout(() => prefs.update({ search: value }), 150);
   }, []);
 
-  const all = useMemo(() => catalog?.channels ?? [], [catalog]);
+  // ---------- radio: the most popular with the page, a country's whole list once it is chosen ----------
+  const [radio, setRadio] = useState<Map<string, Channel>>(() => new Map());
+  const [radioBusy, setRadioBusy] = useState(false);
+  const radioBase = sources.radio, haveTv = !!catalog;
+  useEffect(() => {
+    if (!radioBase || !haveTv) return;
+    const controller = new AbortController();
+    if (settings.country) setRadioBusy(true);
+    loadRadio(radioBase, settings.country || undefined, controller.signal)
+      .then((list) => setRadio((old) => { const next = new Map(old); for (const c of list) next.set(c.key, c); return next.size === old.size ? old : next; }))
+      .catch((e: Error) => { if (e.name !== 'AbortError') { console.warn('[veditor] radio stations unavailable', e); toast.warning(t('radio.failed'), { id: 'radio-failed' }); } })
+      .finally(() => { if (!controller.signal.aborted) setRadioBusy(false); });
+    return () => controller.abort();
+  }, [radioBase, haveTv, settings.country, t]);
+  const all = useMemo(() => withRadio(catalog?.channels ?? [], radio.values()), [catalog, radio]);
+  const insecure = useMemo(() => all.reduce((n, c) => n + (insecureHere(c) ? 1 : 0), 0), [all]);
   const facets = useMemo(() => buildFacets(all), [all]);
 
-  const shown = useMemo(() => {
+  // everything the filters leave except the country: the globe shows the whole world and marks the country
+  const world = useMemo(() => {
     const terms = settings.search.toLowerCase().split(/\s+/).filter(Boolean);
     const favorites = prefs.favoriteKeys();
-    const list = all.filter((c) => {
+    return all.filter((c) => {
       if (settings.hideNsfw && c.nsfw) return false;
       // The channel on screen is exempt from the automatic hiding, and from that alone: a stream that
       // fails while it plays must not vanish underfoot and take the navigation's place with it, while
       // a filter the viewer set themselves still applies to everything.
-      if (settings.hideUnplayable && c.key !== selected?.key && prefs.unplayable(c.key)) return false;
+      if (settings.hideUnplayable && c.key !== selected?.key && (prefs.unplayable(c.key) || insecureHere(c))) return false;
+      if (settings.kind !== 'all' && c.kind !== settings.kind) return false;
       if (settings.onlyFavorites && !favorites.has(c.key)) return false;
       if (settings.group && c.group !== settings.group) return false;
       if (settings.category && !c.categories.includes(settings.category)) return false;
-      if (settings.country && c.country !== settings.country) return false;
       if (settings.language && !c.languages.includes(settings.language)) return false;
       return terms.every((term) => c.search.includes(term));
     });
-    return sortChannels(list, settings.sort, prefs.recentKeys());
     // favourites, the recently-watched order and the hidden channels live in the preference store, so
     // `version` – which changes on every write there – is the dependency the linter cannot see
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [all, settings, version, selected?.key]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` again, for the recently watched
+  const shown = useMemo(() => sortChannels(settings.country ? world.filter((c) => c.country === settings.country) : world, settings.sort, prefs.recentKeys()), [world, settings.country, settings.sort, version]);
+  // a channel that failed leaves the globe at once, even while its message is still up. Rebuilding
+  // the points is work, so it only happens when the set of channels is another one.
+  const pointsRef = useRef<{ id: string; list: Channel[] }>({ id: '', list: [] });
+  const points = useMemo(() => {
+    const list = settings.hideUnplayable ? world.filter((c) => !prefs.unplayable(c.key)) : world;
+    let h = list.length;
+    for (const c of list) h = (Math.imul(h, 31) + c.key.length * 7 + c.key.charCodeAt(c.key.length >> 1) + c.key.charCodeAt(c.key.length - 1)) | 0;
+    const id = `${list.length}:${h}`;
+    if (id !== pointsRef.current.id) pointsRef.current = { id, list };
+    return pointsRef.current.list;
+  }, [world, settings.hideUnplayable]);
+  const countries = useMemo(() => {
+    const m = new Map<string, CountryCount>();
+    for (const c of points) { if (!c.country) continue; let x = m.get(c.country); if (!x) m.set(c.country, x = { name: c.countryName ?? c.country, flag: c.flag ?? '', tv: 0, radio: 0 }); x[c.kind]++; }
+    return m;
+  }, [points]);
 
-  const play = useCallback((c: Channel) => { setSelected(c); prefs.markPlayed(c.key); }, []);
+  // ---------- the globe ----------
+  const [canGlobe] = useState(hasWebGL);
+  const [globeOpen, setGlobeOpen] = useState(canGlobe);
+  /** The channel whose first picture closes the globe; one that merely rebuffers must not. */
+  const awaited = useRef<string | null>(null);
+  const play = useCallback((c: Channel) => { awaited.current = c.key; setSelected(c); prefs.markPlayed(c.key); }, []);
   // which way the last switch went, so the picture slides in from that side (0: picked from the list)
   const [direction, setDirection] = useState(0);
   const pick = useCallback((c: Channel) => { setDirection(0); play(c); }, [play]);
   const rootRef = useRef<HTMLDivElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
   useEffect(() => (rootRef.current ? introPage(rootRef.current) : undefined), []);
 
   // ---------- stepping through the list ----------
@@ -151,10 +203,30 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
   // by the switch that is already there.
   const stopScan = useCallback(() => { scanRef.current?.stop(); scanRef.current = null; setScan(null); }, []);
 
+  // Choosing a country on the globe tries its TV channels in the background, so what does not open goes.
+  // Radio is left out: the directory has checked it, and a page may not probe what it may play.
+  const tried = useRef(new Set<string>());
+  const chooseCountry = useCallback((code: string) => {
+    prefs.update({ country: code });
+    scanRef.current?.stop(); scanRef.current = null; setScan(null);
+    if (!code || !prefs.settings().autoCheck || !prefs.settings().hideUnplayable || !canScan()) return;
+    const list = world.filter((c) => c.country === code && c.kind === 'tv' && !tried.current.has(c.key) && !prefs.unplayable(c.key)).slice(0, AUTO_CHECK_MAX);
+    if (!list.length) return;
+    let live = true; // the first report arrives before startScan has returned
+    const handle = startScan(list, {
+      threads: 8, onProgress: (p) => { if (live) setScan(p); },
+      online: () => fetch(sources.playlist, { method: 'HEAD', cache: 'no-store' }).then((r) => r.ok),
+    });
+    const stop = handle.stop;
+    handle.stop = () => { live = false; stop(); };
+    scanRef.current = handle;
+    void handle.finished.then((end) => { if (!end.stopped) for (const c of list) tried.current.add(c.key); if (scanRef.current === handle) { scanRef.current = null; setScan(null); } });
+  }, [world, sources.playlist]);
+
   const runScan = useCallback(() => {
     if (scanRef.current) { stopScan(); return; }
     if (!canScan()) { toast.error(t('scan.unsupported')); return; }
-    const list = shown.slice();
+    const list = shown.filter((c) => c.kind === 'tv');
     if (!list.length) return;
     const handle = startScan(list, { threads: DEFAULT_THREADS, onProgress: setScan });
     scanRef.current = handle;
@@ -172,29 +244,31 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
 
   // what the player learns about a stream is remembered, so the list can leave the dead ones out
   const onFailed = useCallback((c: Channel, reason: Exclude<ErrorKind, 'errPolicy'>) => prefs.markFailed(c.key, reason), []);
-  const onPlaying = useCallback((c: Channel) => prefs.markPlayable(c.key), []);
+  const onPlaying = useCallback((c: Channel) => {
+    prefs.markPlayable(c.key);
+    if (awaited.current === c.key) { awaited.current = null; setGlobeOpen(false); }
+  }, []);
 
   const sendToEditor = useMemo(() => (onRecorded ? async (file: File) => {
-    await onRecorded(file);
-    toast.success(t('rec.added'));
+    if (await onRecorded(file) !== false) toast.success(t('rec.added'));
   } : undefined), [onRecorded, t]);
 
   // the list is rebuilt on every preference write, so the scroller is told apart what actually
   // reorders it (filters, sort, catalogue) from what merely re-runs the pass
   const listKey = [
     settings.sort, settings.group, settings.category, settings.country, settings.language, settings.search,
-    settings.onlyFavorites, settings.hideNsfw, settings.hideUnplayable, all.length,
+    settings.onlyFavorites, settings.hideNsfw, settings.hideUnplayable, settings.kind, all.length,
   ].join('|');
 
   // shown as a dot on the menu button, so a filter left on is never invisible
   const narrowed = !!settings.group || !!settings.category || !!settings.country || !!settings.language
-    || settings.onlyFavorites || !settings.hideNsfw || settings.sort !== DEFAULT_SETTINGS.sort;
+    || settings.kind !== 'all' || settings.onlyFavorites || !settings.hideNsfw || settings.sort !== DEFAULT_SETTINGS.sort;
   const loading = progress !== null;
   const pct = progress?.total ? `%${Math.round((progress.loaded! / progress.total) * 100)}` : '';
 
   return (
     <div ref={rootRef} className={cn('veditor-iptv bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 overflow-hidden max-[900px]:flex-col', className)}>
-      <aside className="bg-card flex w-[360px] min-w-0 shrink-0 flex-col border-r max-[900px]:order-2 max-[900px]:h-auto max-[900px]:min-h-0 max-[900px]:w-full max-[900px]:flex-1 max-[900px]:border-r-0" id="channelPanel">
+      <aside ref={asideRef} style={wide ? { width: settings.panelWidth } : undefined} className="bg-card relative flex min-w-0 shrink-0 flex-col border-r max-[900px]:order-2 max-[900px]:h-auto max-[900px]:min-h-0 max-[900px]:w-full max-[900px]:flex-1 max-[900px]:border-r-0" id="channelPanel">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <Tv className="size-4 shrink-0 text-red-500" />
           <div className="min-w-0 flex-1">
@@ -212,7 +286,7 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
           <Button
             id="btnFilters" variant="ghost" size="icon-sm" title={t('filter.toggle')}
             aria-expanded={filtersOpen} aria-controls="filterBar"
-            onClick={() => setFiltersOpen((v) => !v)}
+            onClick={() => { if (wide) prefs.update({ filtersOpen: !filtersOpen }); setFiltersOpen(!filtersOpen); }}
           >
             {filtersOpen ? <X /> : <Menu />}
             {!filtersOpen && narrowed && <span className="absolute mt-4 ml-4 size-1.5 rounded-full bg-red-500" />}
@@ -230,7 +304,7 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
         </div>
 
         <FilterBar
-          settings={settings} facets={facets} search={search} open={filtersOpen} onSearch={onSearch}
+          settings={settings} facets={facets} search={search} open={filtersOpen} insecure={insecure} onSearch={onSearch}
           onChange={(patch) => prefs.update(patch)}
           onReset={() => { setSearch(''); prefs.reset(); }}
         />
@@ -262,16 +336,36 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
                   <Button id="btnScanStop" size="xs" variant="ghost" className="shrink-0" onClick={stopScan}>{t('scan.stop')}</Button>
                 </div>
               )
-              : <div className="text-muted-foreground border-b px-3 py-1 text-[11px]" id="channelCount">{t('list.count', { n: shown.length })}</div>}
-            <ChannelList channels={shown} selectedKey={selected?.key ?? null} onSelect={pick} favoriteVersion={version} resetKey={listKey} />
+              : null}
+            <LayoutBar settings={settings} count={shown.length} onChange={(patch) => prefs.update(patch)} />
+            <ChannelList channels={shown} selectedKey={selected?.key ?? null} onSelect={pick} favoriteVersion={version} resetKey={listKey} view={settings} />
           </>
+        )}
+        {wide && (
+          <div
+            id="panelResize" role="separator" aria-orientation="vertical" aria-label={t('layout.width')} title={t('layout.width')} tabIndex={0}
+            className="absolute top-0 -right-1 z-40 h-full w-2 cursor-col-resize touch-none transition-colors hover:bg-sky-500/60 focus-visible:bg-sky-500/60 focus-visible:outline-none"
+            onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
+            onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) { const el = asideRef.current!; el.style.width = `${clampWidth(e.clientX - el.getBoundingClientRect().left)}px`; } }}
+            onPointerUp={() => prefs.update({ panelWidth: clampWidth(asideRef.current!.offsetWidth) })}
+            onDoubleClick={() => prefs.update({ panelWidth: PANEL_WIDTH.normal })}
+            onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); prefs.update({ panelWidth: clampWidth(settings.panelWidth + (e.key === 'ArrowLeft' ? -20 : 20)) }); } }}
+          />
         )}
       </aside>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col max-[900px]:order-1 max-[900px]:flex-none max-[900px]:border-b" id="playerColumn">
-        <StreamPlayer channel={selected} direction={direction} onSendToEditor={sendToEditor} onFailed={onFailed} onPlaying={onPlaying} />
+        <StreamPlayer channel={selected} direction={direction} onSendToEditor={sendToEditor} onFailed={onFailed} onPlaying={onPlaying}
+          onDismiss={() => { awaited.current = null; setSelected(null); if (canGlobe) setGlobeOpen(true); }}
+          globeOpen={globeOpen} onGlobe={setGlobeOpen}
+          globe={canGlobe ? (
+            <Suspense fallback={null}>
+              <GlobeView channels={points} countries={countries} country={settings.country} selected={selected} active={globeOpen} busy={radioBusy} onPick={pick} onCountry={chooseCountry} />
+            </Suspense>
+          ) : undefined}
+        />
         <ChannelBar
-          channel={selected} index={index} total={shown.length} settings={settings} prefsVersion={version}
+          channel={selected} index={index} total={shown.length} settings={settings} insecure={insecure} prefsVersion={version}
           onPrev={() => step(-1)} onNext={() => step(1)}
         />
       </div>

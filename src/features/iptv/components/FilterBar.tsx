@@ -42,7 +42,9 @@ function FacetSelect({ id, label, value, options, onChange, className }: {
  * The search box is always there; the rest folds away behind the header's menu button, because on a
  * phone it is taller than the list it filters.
  */
-export function FilterBar({ settings, facets, search, open, onSearch, onChange, onReset }: {
+export function FilterBar({ settings, facets, search, open, insecure, onSearch, onChange, onReset }: {
+  /** Channels this page cannot open because their address is not https. */
+  insecure: number;
   settings: ViewSettings;
   facets: { groups: Facet[]; categories: Facet[]; countries: Facet[]; languages: Facet[] };
   /** Kept apart from `settings` so typing stays responsive on a list of this size. */
@@ -55,12 +57,12 @@ export function FilterBar({ settings, facets, search, open, onSearch, onChange, 
 }) {
   const { t } = useI18n();
   // the bar under the player owns this setting on a wide screen; here it is only for narrow ones
-  const marked = prefs.unplayableCount();
+  const marked = prefs.unplayableCount() + insecure;
   const barRef = useRef<HTMLDivElement>(null);
   // the drawer's controls drop in when it opens
   useEffect(() => { if (open) revealFilters(barRef.current?.querySelector('[data-filter-drawer]') ?? null); }, [open]);
   const dirty = (['group', 'category', 'country', 'language'] as const).some((k) => settings[k])
-    || settings.onlyFavorites || !settings.hideNsfw || !!search || settings.sort !== DEFAULT_SETTINGS.sort;
+    || settings.kind !== 'all' || settings.onlyFavorites || !settings.hideNsfw || !!search || settings.sort !== DEFAULT_SETTINGS.sort;
 
   return (
     <div ref={barRef} className="flex shrink-0 flex-col gap-2 border-b p-2.5" id="filterBar" data-open={open}>
@@ -102,6 +104,10 @@ export function FilterBar({ settings, facets, search, open, onSearch, onChange, 
         <Label className="gap-1.5 text-xs">
           <Switch id="hideNsfw" checked={settings.hideNsfw} onCheckedChange={(hideNsfw) => onChange({ hideNsfw })} />
           {t('filter.nsfw')}
+        </Label>
+        <Label className="gap-1.5 text-xs" title={t('scan.autoHint')}>
+          <Switch id="autoCheck" checked={settings.autoCheck} onCheckedChange={(autoCheck) => onChange({ autoCheck })} />
+          {t('scan.auto')}
         </Label>
         {marked > 0 && (
           <Label className="gap-1.5 text-xs min-[641px]:hidden" title={t('hide.hint')}>

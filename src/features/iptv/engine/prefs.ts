@@ -15,11 +15,27 @@ export interface ViewSettings {
   country: string;
   language: string;
   search: string;
+  kind: 'all' | 'tv' | 'radio';
+  // ---- how the page looks; kept when the filters are cleared ----
+  layout: 'list' | 'cards';
+  cardSize: 's' | 'm' | 'l';
+  /** Cards side by side; 0 = as many as fit. */
+  columns: number;
+  /** Country, group and quality under the name on a card. */
+  cardInfo: boolean;
+  /** Width of the channel panel on a wide screen, in pixels. */
+  panelWidth: number;
+  filtersOpen: boolean;
+  volume: number;
+  muted: boolean;
+  /** Tries the channels of a country chosen on the globe, so that the dead ones disappear. */
+  autoCheck: boolean;
 }
 
+const FILTERS = { sort: 'name', hideNsfw: true, onlyFavorites: false, hideUnplayable: true, group: '', category: '', country: '', language: '', search: '', kind: 'all' } satisfies Partial<ViewSettings>;
+export const PANEL_WIDTH = { min: 300, normal: 360, max: 760 };
 export const DEFAULT_SETTINGS: ViewSettings = {
-  sort: 'name', hideNsfw: true, onlyFavorites: false, hideUnplayable: true,
-  group: '', category: '', country: '', language: '', search: '',
+  ...FILTERS, layout: 'list', cardSize: 'm', columns: 0, cardInfo: true, panelWidth: PANEL_WIDTH.normal, filtersOpen: true, volume: 1, muted: false, autoCheck: true,
 };
 
 /** Why a channel did not play – one of the player's error kinds. */
@@ -78,7 +94,8 @@ const favorites = new Set(readArray(KEYS.favorites));
 const hidden = new Set(readArray(KEYS.hidden));
 const failed = readFailures();
 let recents = readArray(KEYS.recents);
-let settings: ViewSettings = read(KEYS.settings, DEFAULT_SETTINGS);
+// everything is as it was left, except that adult channels are hidden again at every start
+let settings: ViewSettings = { ...read(KEYS.settings, DEFAULT_SETTINGS), hideNsfw: true };
 /** Bumped on every change so useSyncExternalStore sees a new snapshot. */
 let version = 0;
 
@@ -201,7 +218,7 @@ export const prefs = {
     version++; announce();
   },
   reset() {
-    settings = { ...DEFAULT_SETTINGS };
+    settings = { ...settings, ...FILTERS };
     write(KEYS.settings, settings);
     version++; announce();
   },

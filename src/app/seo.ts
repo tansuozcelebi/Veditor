@@ -9,6 +9,6 @@ export const PAGES: SitePage[] = [
   { path: '/templates', lang: 'tr', title: '50 Ücretsiz Video Şablonu | Veditor', description: 'Reels, Shorts, ürün tanıtımı, düğün, gezi ve eğitim videoları için 50 hazır şablon. Fotoğraf ve videolarınızı ekleyin, yazıları değiştirin, indirin.' },
   { path: '/help', lang: 'tr', title: 'Yardım ve Kullanım Rehberi | Veditor', description: 'Veditor ile video düzenleme: şablon kullanma, otomatik altyazı, dikey video, yeşil perde, hız ayarı, dışa aktarma ve sık sorulan sorular.' },
   { path: '/about', lang: 'tr', title: 'Hakkında | Veditor – KREA Makina', description: 'Veditor, KREA Makina’nın gelişmiş yazılım gücü için bir örnektir. Ürünlerimiz ve iletişim bilgileri.' },
-  { path: '/player', lang: 'tr', title: 'Canlı TV Oynatıcı | Veditor', description: 'Herkese açık IPTV listelerindeki kanalları tarayıcıda izleyin; yayını geri sarın, kaydedin ve kaydı editörde açın.' },
+  { path: '/player', lang: 'tr', title: 'Canlı TV Oynatıcı | Veditor', description: 'Dünya üzerinde ülke seçin, açık IPTV kanallarını ve radyoları tarayıcıda açın; yayını geri sarın, kaydedin ve kaydı editörde açın.' },
 ];
 export const pageAt = (path: string): SitePage => PAGES.find((p) => p.path === (path.replace(/\/+$/, '') || '/')) ?? PAGES[0];

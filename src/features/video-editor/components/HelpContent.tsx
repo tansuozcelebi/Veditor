@@ -28,7 +28,7 @@ export function AboutArticle({ lang }: { lang: Lang }) {
         <li>{tr ? 'Web sitesi' : 'Website'}: <a className="text-sky-400 underline underline-offset-2" href={KREA.site} target="_blank" rel="noopener">www.kreamakina.com</a></li>
         <li>{tr ? 'Bilgi için e‑posta' : 'Email for information'}: <a className="text-sky-400 underline underline-offset-2" href={`mailto:${KREA.email}?subject=Veditor`}>{KREA.email}</a></li>
       </ul>
-      <p className="text-muted-foreground text-xs">{tr ? 'Açık kaynak bileşenler: ffmpeg.wasm, transformers.js ve Whisper, hls.js, React. Renk düzenleme FilmCraft’tan uyarlanmıştır.' : 'Open source inside: ffmpeg.wasm, transformers.js and Whisper, hls.js, React. The colour grading is adapted from FilmCraft.'}</p>
+      <p className="text-muted-foreground text-xs">{tr ? 'Açık kaynak bileşenler: ffmpeg.wasm, transformers.js ve Whisper, hls.js, three.js, GSAP, React. Renk düzenleme FilmCraft’tan uyarlanmıştır. Dünya görüntüleri: Solar System Scope (CC BY 4.0); ülke sınırları: Natural Earth; kanal listeleri: iptv-org ve radio-browser.info.' : 'Open source inside: ffmpeg.wasm, transformers.js and Whisper, hls.js, three.js, GSAP, React. The colour grading is adapted from FilmCraft. Earth imagery: Solar System Scope (CC BY 4.0); borders: Natural Earth; channel lists: iptv-org and radio-browser.info.'}</p>
     </div>
   );
 }

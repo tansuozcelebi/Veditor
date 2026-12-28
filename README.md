@@ -58,6 +58,8 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | **Dockable paneller** | İçe Aktarılan Medya, Composer / Editör, Özellikler, Import Oynatıcı ve Zaman Çizelgesi birer panel: sekmesinden tutup başka bir kenara sürüklenebilir, üst üste sekme hâline getirilebilir, kenarlarından boyutlandırılabilir, kapatılıp **Yerleşim** menüsünden geri açılabilir. Düzen tarayıcıda saklanır, menü geçişlerinde ve yeniden açılışta korunur; tek tıkla varsayılana dönülür. |
 | **Kaynak oynatıcı** | Ayarların altındaki ikinci oynatıcı: seçilen, içe aktarılan ya da üzerine sürükleyip bıraktığınız klibi tek başına, kendi kontrolleriyle oynatır ve **Ekle** ile oynatma kafasına yerleştirir. Zaman çizelgesi oynarken sesler çakışmaz; hangisi başlarsa diğeri durur. |
 | **Canlı TV (Oynatıcı)** | `iptv-org` listesinden binlerce açık yayın: arama, grup / kategori / ülke / **dil** filtresi, sıralama, favoriler (tarayıcıda kalıcı), son izlenenler, yetişkin içeriği gizleme. HLS yayınları hls.js ile oynatılır; **ekran paylaşımı** ve **yayın/ekran kaydı** vardır; kayıt her zaman **.mp4** olarak verilir (MPEG-TS/WebM kayıtlar tarayıcıda kayıpsız MP4'e aktarılır, gerekirse H.264/AAC'ye dönüştürülür; orijinali de indirilebilir) ve tek tıkla editöre aktarılır. |
+| **Dünya görünümü** | `/player` açılışında three.js ile çizilen dünya: gerçek güneş konumuna göre gece/gündüz, bulut, atmosfer. TV (kırmızı) ve radyo (yeşil) kanalları ülkelerinde birer nokta; fare / parmak ile döndürülür, seçilen kanal açılır, açılmayan kaldırılır. |
+| **Kayıt güvenliği** | Biten her kayıt tarayıcıda saklanır (**Kayıtlarım**). "Editörde aç" dolu bir projede sorar: sonuna ekle ya da projeyi saklayıp yeni projede aç (**Kayıtlı projeler**). |
 | **Mobil** | 900 px altındaki ekranlarda önizleme üstte, Zaman Çizelgesi / Özellikler / Medya / Kaynak Oynatıcı sekmeler hâlinde; menü alt çubuğa iner, düğmeler simgeye küçülür. |
 | **Proje** | Proje ayarları (çözünürlük, FPS, arka plan), proje dosyasını JSON olarak kaydetme / açma (medya dosyaları yeniden eşleştirilir), TR / EN arayüz. |
 
@@ -94,7 +96,15 @@ yetişkin işareti, logo) verir. İkisi `tvg-id` üzerinden eşleştirilir.
 
 - **Arama** ad, ülke, kategori ve dil üzerinde birlikte çalışır (birden çok kelime yazılabilir).
 - **Filtreler:** Grup (listenin kendi `group-title` değeri), Kategori, Ülke ve **Dil**. Her seçenek
-  yanında kaç kanal olduğunu gösterir. **Yetişkin içeriği gizle** varsayılan olarak açıktır.
+  yanında kaç kanal olduğunu gösterir. **Yetişkin içeriği gizle** her açılışta yeniden açılır; diğer
+  bütün ayarlar (filtre, sıralama, ses, görünüm, panel genişliği) son bırakıldığı gibidir.
+- **Dünya:** ülkeye tıklayınca o ülke seçilir, noktaya tıklayınca kanal açılır. Listeler kanalın ülke
+  içindeki yerini vermez; konum bildiren radyolar dışında noktalar ülkeye eşit dağıtılır. "Açılmayanları
+  otomatik bul" açıkken seçilen ülkenin en çok 300 TV kanalı arka planda denenir. `http://` yayınlar
+  güvenli sayfada açılamadığından gizlenir.
+- **Radyo:** [radio-browser.info](https://www.radio-browser.info/) dizininden en çok dinlenen 3000
+  istasyon; ülke seçilince o ülkenin tümü.
+- **Liste / kart görünümü:** kart boyutu, sütun sayısı, bilgi satırı ve panel genişliği ayarlanabilir.
 - **Sıralama:** ad A→Z / Z→A, gruba göre, ülkeye göre, **son izlenenler**, liste sırası.
 - **Favoriler:** satırdaki yıldız; "Yalnızca favoriler" ile süzülür. Favoriler ve son izlenenler
   tarayıcıda (`localStorage`) kalır, liste yenilense de kaybolmaz.
@@ -103,10 +113,10 @@ yetişkin işareti, logo) verir. İkisi `tvg-id` üzerinden eşleştirilir.
 - **Ekran paylaşımı:** "Ekran Paylaş" ile ekranınız/pencereniz oynatıcıya alınır (tarayıcının kendi
   seçicisi çıkar). Paylaşımı tarayıcıdan durdurduğunuzda kanal geri gelir.
 - **Kayıt:** "Kaydet" o an ekranda olanı (kanal ya da paylaşılan ekran) WebM olarak kaydeder;
-  süre bilgisi dosyaya yazılır, böylece kayıt sarılabilir ve **Editörde aç** ile tek tıkla video
+  biten kayıt **Kayıtlarım**'da saklanır, kayıt sürerken sayfadan çıkılırsa da kaybolmaz; süre bilgisi dosyaya yazılır, böylece kayıt sarılabilir ve **Editörde aç** ile tek tıkla video
   editörüne medya olarak eklenir.
 - **Kendi listeniz:** `/player?playlist=<m3u adresi>&api=<iptv-org api adresi>` ile başka bir liste
-  yüklenebilir (`api` boş bırakılırsa yalnızca listenin kendi grupları kullanılır).
+  yüklenebilir (`&radio=<radio-browser adresi>` radyoları da ekler; `api` boş bırakılırsa yalnızca listenin kendi grupları kullanılır).
 - **Telefonda:** oynatıcı üstte 16:9 bir şerit olur, kalan yüksekliğin tamamını kanal listesi alır.
   Arama kutusu her zaman görünür; grup/kategori/ülke/dil filtreleri ile sıralama başlıktaki
   **☰ menü düğmesinin** altına katlanır (açıkken de liste altta kaydırılabilir kalır). Katlanmış
@@ -519,6 +529,12 @@ türlerini ayarlar; hedef klasör bu uygulamaya ayrılmış olmalıdır.
 - MP4 çıktısı yalnızca tarayıcı `MediaRecorder` ile `video/mp4` destekliyorsa listelenir (Chrome 126+ birçok platformda destekler).
 - Proje dosyası medya içermez; açarken dosyalar ada göre yeniden eşleştirilir.
 - Hız değiştirme (yavaş/hızlı çekim) bu sürümde yoktur.
+
+## Teşekkür: dünya görünümü
+
+Dünya dokuları: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0; three.js
+örneklerinden alınıp küçültülerek WebP'ye çevrildi). Ülke sınırları: [Natural Earth](https://www.naturalearthdata.com/)
+(kamu malı; world-atlas). Radyo dizini: [radio-browser.info](https://www.radio-browser.info/).
 
 ## Teşekkür: FilmCraft
 

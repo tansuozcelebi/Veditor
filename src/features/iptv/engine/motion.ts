@@ -22,11 +22,12 @@ export function introPage(root: HTMLElement) {
 }
 
 /** The rows on screen cascade in after a new filter or sort order. */
-export function cascadeRows(box: HTMLElement) {
+export function cascadeRows(box: HTMLElement, cards = false) {
   if (reducedMotion()) return;
   const rows = [...box.querySelectorAll<HTMLElement>('.channel-row')].slice(0, 24);
   if (!rows.length) return;
   gsap.killTweensOf(rows);
+  if (cards) { gsap.from(rows, { y: 22, scale: 0.86, opacity: 0, duration: 0.42, ease: 'back.out(1.5)', stagger: 0.02, clearProps: 'transform,opacity' }); return; }
   gsap.from(rows, { x: -14, opacity: 0, duration: 0.32, ease: 'power2.out', stagger: 0.022, clearProps: 'transform,opacity' });
 }
 
@@ -74,4 +75,44 @@ export function switchChannel(video: HTMLElement | null, card: HTMLElement | nul
 export function nudge(el: Element | null, direction: number) {
   if (!el || reducedMotion()) return;
   gsap.fromTo(el, { x: direction * 4 }, { x: 0, duration: 0.35, ease: 'elastic.out(1, 0.4)', clearProps: 'transform' });
+}
+
+/** "Connecting": the letters ride a wave, rings spread from the logo, until the returned function is called. */
+export function connecting(root: HTMLElement | null) {
+  if (!root || reducedMotion()) return () => {};
+  const ctx = gsap.context(() => {
+    gsap.from(root, { autoAlpha: 0, y: 14, scale: 0.94, duration: 0.35, ease: 'back.out(1.8)' });
+    gsap.to('[data-letter]', { y: -5, color: '#7dd3fc', duration: 0.38, ease: 'sine.inOut', stagger: { each: 0.06, repeat: -1, yoyo: true, repeatDelay: 0.25 } });
+    gsap.fromTo('[data-ring]', { scale: 0.55, opacity: 0.8 }, { scale: 1.9, opacity: 0, duration: 1.8, ease: 'power1.out', stagger: { each: 0.6, repeat: -1 } });
+    gsap.to('[data-beam]', { rotate: 360, transformOrigin: '50% 50%', duration: 1.6, ease: 'none', repeat: -1 });
+  }, root);
+  return () => ctx.revert();
+}
+
+/** The globe comes in over the player, or gives way to the picture. */
+export function toggleLayer(layer: HTMLElement | null, open: boolean) {
+  if (!layer) return;
+  gsap.killTweensOf(layer);
+  layer.style.pointerEvents = open ? '' : 'none';
+  if (reducedMotion()) { gsap.set(layer, { display: open ? 'block' : 'none', autoAlpha: 1 }); return; }
+  if (open) { gsap.set(layer, { display: 'block' }); gsap.to(layer, { autoAlpha: 1, scale: 1, duration: 0.5, ease: 'power2.out' }); }
+  else gsap.to(layer, { autoAlpha: 0, scale: 1.12, duration: 0.55, ease: 'power2.in', onComplete: () => { gsap.set(layer, { display: 'none', scale: 1 }); } });
+}
+
+/** Bars for a radio station. Decoration: a page may not listen in on a stream from another host. */
+export function equalizer(root: HTMLElement | null, on: boolean) {
+  if (!root || !on || reducedMotion()) return () => {};
+  const ctx = gsap.context(() => {
+    for (const bar of root.querySelectorAll('[data-bar]')) {
+      const next = () => { gsap.to(bar, { scaleY: gsap.utils.random(0.12, 1), duration: gsap.utils.random(0.14, 0.4), ease: 'sine.inOut', onComplete: next }); };
+      next();
+    }
+  }, root);
+  return () => { gsap.killTweensOf(root.querySelectorAll('[data-bar]')); ctx.revert(); };
+}
+
+/** Something small arriving: a chip, a tool row. */
+export function dropIn(el: Element | null) {
+  if (!el || reducedMotion()) return;
+  gsap.from(el, { y: -12, autoAlpha: 0, duration: 0.4, ease: 'back.out(1.8)', clearProps: 'all' });
 }

@@ -1,11 +1,11 @@
-import { CircleHelp, Download, FolderOpen, LayoutTemplate, Save } from 'lucide-react';
+import { CircleHelp, Download, Files, FolderOpen, LayoutTemplate, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 import type { Lang } from '../engine/i18n';
 
-export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onTemplates, onHelp }: { onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode; onTemplates: () => void; onHelp: () => void }) {
+export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onTemplates, onHelp, kept, onKept }: { /** How many projects are on the shelf. */ kept: number; onKept: () => void; onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode; onTemplates: () => void; onHelp: () => void }) {
   const { store } = useEditor();
   const { t, lang, setLang } = useI18n();
   useStoreEvents(['change']);
@@ -28,6 +28,7 @@ export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onT
       <div className="ml-auto flex shrink-0 items-center gap-2 max-[900px]:gap-0.5">
         <Button id="btnTemplates" variant="secondary" size="sm" onClick={onTemplates}><LayoutTemplate /> <span className="max-[900px]:hidden">{t('tpl.button')}</span></Button>
         <Button id="btnOpenProject" variant="ghost" size="sm" onClick={onOpen}><FolderOpen /> <span className="max-[900px]:hidden">{t('project.open')}</span></Button>
+        {kept > 0 && <Button id="btnKeptProjects" variant="ghost" size="sm" title={t('kept.title')} aria-label={t('kept.title')} onClick={onKept}><Files /> <span className="tabular-nums">{kept}</span></Button>}
         <Button id="btnSaveProject" variant="ghost" size="sm" onClick={onSave}><Save /> <span className="max-[900px]:hidden">{t('project.save')}</span></Button>
         {layout}
         <div className="w-20 max-[900px]:w-[4.5rem]"><NativeSelect id="langSelect" size="sm" value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label="Language">

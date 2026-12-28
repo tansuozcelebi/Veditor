@@ -10,6 +10,8 @@ import { ExportDialog } from './ExportDialog';
 import { RecordDialog } from './RecordDialog';
 import { AutoCaptionDialog } from './AutoCaptionDialog';
 import { TemplatesDialog } from './TemplatesDialog';
+import { KeptProjectsDialog } from './KeptProjectsDialog';
+import { useKeptProjects } from '../hooks/useKeptProjects';
 import { HelpDialog } from './HelpDialog';
 import { Tour } from './Tour';
 import { tourSeen } from '../engine/tour';
@@ -92,6 +94,8 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   const [recordOpen, setRecordOpen] = useState(false);
   const [captionsOpen, setCaptionsOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(show === 'templates');
+  const kept = useKeptProjects();
+  const [keptOpen, setKeptOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(show === 'help');
   const [touring, setTouring] = useState(() => tour && !show && !tourSeen());
   const [projectData, setProjectData] = useState<ProjectFile | null>(null);
@@ -573,13 +577,14 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} />
+      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
       <RestoreBanner />
       {phone
         ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
         : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} onExported={onExport} />
       {templatesOpen && <TemplatesDialog onClose={() => setTemplatesOpen(false)} />}
+      {keptOpen && <KeptProjectsDialog projects={kept} onClose={() => setKeptOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} onTour={() => { setHelpOpen(false); setTouring(true); }} />}
       {touring && <Tour onClose={() => setTouring(false)} onTab={setMobileTab} />}
       {captionsOpen && <AutoCaptionDialog open onOpenChange={setCaptionsOpen} />}
