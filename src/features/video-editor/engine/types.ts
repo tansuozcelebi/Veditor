@@ -128,6 +128,8 @@ export interface Clip {
   chroma: ChromaKey; mask: Mask; vfx: Vfx;
   /** Text animation: in and out with their length in seconds, and one that runs throughout. */
   animIn: TextAnimIn; animInDur: number; animOut: TextAnimOut; animOutDur: number; animLoop: TextAnimLoop; highlightColor: string;
+  /** When each word is said, seconds from the clip's start (automatic captions); empty = words share the time evenly. */
+  wordTimes: number[];
 }
 
 export interface Project {

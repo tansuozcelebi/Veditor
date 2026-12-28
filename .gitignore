@@ -8,4 +8,5 @@ test/fixtures/*.png
 .DS_Store
 .env.deploy
 public/ffmpeg/
+public/ort/
 test/fixtures/*.mp4

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpFromLine, BookmarkPlus, Captions, Copy, FoldHorizontal, ListX, Music, SquareArrowOutUpLeft, Redo2, Scissors, Search, Smile, Snowflake, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { AudioLines, ArrowUpFromLine, BookmarkPlus, Captions, Copy, FoldHorizontal, ListX, Music, SquareArrowOutUpLeft, Redo2, Scissors, Search, Smile, Snowflake, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -12,7 +12,7 @@ import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 
 export interface TimelineActions {
   split: () => void; deleteSelected: () => void; duplicate: () => void; detachAudio: () => void; crossfade: () => void; addText: () => void; addMagnifier: () => void;
-  rippleDelete: () => void; closeGap: () => void; addMarker: () => void; importCaptions: (file: File) => unknown;
+  rippleDelete: () => void; closeGap: () => void; addMarker: () => void; autoCaptions: () => void; importCaptions: (file: File) => unknown;
   lift: () => void; extract: () => void; addSticker: (emoji: string) => unknown; freeze: () => void;
   addTrack: (kind: 'video' | 'audio') => void; onDropMedia: (mediaId: string, trackId: string, time: number) => void; onDropFiles: (files: File[], trackId: string, time: number) => void;
   revealMedia: (mediaId: string) => void;
@@ -103,6 +103,7 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
           <Button id="btnFreezeFrame" variant="outline" size="xs" title={t('freeze.hint')} onClick={actions.freeze}><Snowflake /> <span className="max-[1800px]:hidden">{t('freeze.action')}</span></Button>
           <Button id="btnAddMagnifier" variant="outline" size="xs" title={t('mag.addHint')} onClick={actions.addMagnifier}><Search /> <span className="max-[900px]:hidden">{t('mag.add')}</span></Button>
           <Button id="btnAddMarker" variant="outline" size="xs" title={t('marker.addHint')} onClick={actions.addMarker}><BookmarkPlus /> <span className="max-[1800px]:hidden">{t('marker.add')}</span></Button>
+          <Button id="btnAutoCaptions" variant="outline" size="xs" title={t('autocc.hint')} onClick={actions.autoCaptions}><AudioLines /> <span className="max-[1800px]:hidden">{t('autocc.add')}</span></Button>
           <Button id="btnImportCaptions" variant="outline" size="xs" title={t('cc.importHint')} onClick={() => ccRef.current?.click()}><Captions /> <span className="max-[1800px]:hidden">{t('cc.import')}</span></Button>
           <input ref={ccRef} id="captionFileInput" type="file" hidden accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={(e) => { const f = e.target.files?.[0]; if (f) void actions.importCaptions(f); e.target.value = ''; }} />
         </div>

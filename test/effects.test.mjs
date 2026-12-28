@@ -4,7 +4,7 @@
 import http from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium } from './browser.mjs';
 
 const root = new URL('../', import.meta.url).pathname, dist = join(root, 'dist'), fixtures = join(root, 'test/fixtures');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.wasm': 'application/wasm' };

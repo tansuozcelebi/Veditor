@@ -1,11 +1,11 @@
-import { Download, FolderOpen, Save } from 'lucide-react';
+import { CircleHelp, Download, FolderOpen, LayoutTemplate, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 import type { Lang } from '../engine/i18n';
 
-export function TopBar({ onExport, onSave, onOpen, layout, embedded, status }: { onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode }) {
+export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onTemplates, onHelp }: { onExport: () => void; onSave: () => void; onOpen: () => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode; onTemplates: () => void; onHelp: () => void }) {
   const { store } = useEditor();
   const { t, lang, setLang } = useI18n();
   useStoreEvents(['change']);
@@ -26,12 +26,14 @@ export function TopBar({ onExport, onSave, onOpen, layout, embedded, status }: {
       />
       {status}
       <div className="ml-auto flex shrink-0 items-center gap-2 max-[900px]:gap-0.5">
+        <Button id="btnTemplates" variant="secondary" size="sm" onClick={onTemplates}><LayoutTemplate /> <span className="max-[900px]:hidden">{t('tpl.button')}</span></Button>
         <Button id="btnOpenProject" variant="ghost" size="sm" onClick={onOpen}><FolderOpen /> <span className="max-[900px]:hidden">{t('project.open')}</span></Button>
         <Button id="btnSaveProject" variant="ghost" size="sm" onClick={onSave}><Save /> <span className="max-[900px]:hidden">{t('project.save')}</span></Button>
         {layout}
         <div className="w-20 max-[900px]:w-[4.5rem]"><NativeSelect id="langSelect" size="sm" value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label="Language">
           <NativeSelectOption value="tr">TR</NativeSelectOption><NativeSelectOption value="en">EN</NativeSelectOption>
         </NativeSelect></div>
+        <Button id="btnHelp" variant="ghost" size="sm" title={t('help.title')} aria-label={t('help.title')} onClick={onHelp}><CircleHelp /> <span className="max-[1100px]:hidden">{t('help.title')}</span></Button>
         <Button id="btnExport" size="sm" onClick={onExport}><Download /> <span className="max-[900px]:hidden">{t('export.button')}</span></Button>
       </div>
     </header>
