@@ -2,7 +2,6 @@
 // song lyrics – against the production build, each "device" being a browser profile of its own.
 import http from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync, copyFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { chromium, devices } from './browser.mjs';
@@ -22,9 +21,7 @@ const check = (name, ok, info = '') => { total++; if (!ok) failed++; console.log
 const J = JSON.stringify;
 const out = join(root, 'test/output'); mkdirSync(out, { recursive: true });
 const near = (a, b, by = 0.05) => Math.abs(a - b) <= by;
-// 12 s of tone as an mp3
-const mp3 = join(out, 'song.mp3');
-execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=12', '-b:a', '64k', mp3]);
+const mp3 = join(fixtures, 'song.mp3'); // 12 s of tone
 // any font will do; the name must not be one the system has
 const font = ['/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf', '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf'].find(existsSync);
 if (font) copyFileSync(font, join(out, 'Benim Yazim.ttf'));
