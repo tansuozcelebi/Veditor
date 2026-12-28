@@ -51,6 +51,9 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | **Yazı animasyonu ve çıkartmalar** | 8 giriş, 6 çıkış, 7 sürekli animasyon (daktilo, kelime kelime, harf harf, dalga, gökkuşağı, karaoke kelime vurgusu…), 8 tek tıkla yazı stili, 48 emoji çıkartması. |
 | **Ritim işaretleme** | Klibin sesindeki vuruşları bulup zaman çizelgesine işaretçi koyar; klipler işaretçilere yapışır. |
 | **Altyazı (SRT / WebVTT)** | "Altyazı" düğmesiyle SRT veya VTT dosyası yeni bir altyazı kanalına (her satır bir yazı klibi, altyazı biçiminde) aktarılır; bir kanalın yazı klipleri Özellikler panelinden SRT veya WebVTT olarak dışa aktarılır. Dışa aktarılan videoya yakılmış olarak çıkar. |
+| **Otomatik altyazı** | "Oto. altyazı" düğmesi konuşmayı yazıya döker (21 dil) ve kelime zamanlı altyazı olarak ekler: karaoke, sosyal veya klasik görünüm. Whisper modeli (41 / 77 / 249 MB) ilk kullanımda indirilir ve WebAssembly ile tarayıcıda çalışır; ses cihazdan çıkmaz. Türkçe için "büyük" model önerilir; özel adlar elle düzeltme isteyebilir. |
+| **50 şablon** | Sosyal medya, iş, kutlama, gezi ve eğitim için hazır kurgular (9:16, 1:1, 4:5, 16:9, 21:9). Fotoğraf ve videolar kareleri sırayla doldurur, yazılar ve müzik değiştirilir, canlı önizlenir; sonuç tek Geri Al adımıyla eklenen normal bir projedir. |
+| **Öğretici ve Yardım** | İlk açılışta 9 adımlık tur (Geç, Esc, noktalarla atlama); **Yardım** düğmesinde rehber, kısayollar, Hakkında ve turu yeniden başlatma. |
 | **Dışa aktarma** | WebM (VP9/VP8 + Opus) ya da tarayıcı destekliyorsa MP4 (H.264 + AAC); yalnızca ses (Opus / AAC). Çözünürlük (1080p, 720p, 4K, dikey, kare, özel), kare hızı, bit hızı, ilerleme çubuğu, önizleme ve indirme. WebM çıktısına süre bilgisi otomatik eklenir. |
 | **Dockable paneller** | İçe Aktarılan Medya, Composer / Editör, Özellikler, Import Oynatıcı ve Zaman Çizelgesi birer panel: sekmesinden tutup başka bir kenara sürüklenebilir, üst üste sekme hâline getirilebilir, kenarlarından boyutlandırılabilir, kapatılıp **Yerleşim** menüsünden geri açılabilir. Düzen tarayıcıda saklanır, menü geçişlerinde ve yeniden açılışta korunur; tek tıkla varsayılana dönülür. |
 | **Kaynak oynatıcı** | Ayarların altındaki ikinci oynatıcı: seçilen, içe aktarılan ya da üzerine sürükleyip bıraktığınız klibi tek başına, kendi kontrolleriyle oynatır ve **Ekle** ile oynatma kafasına yerleştirir. Zaman çizelgesi oynarken sesler çakışmaz; hangisi başlarsa diğeri durur. |
@@ -285,6 +288,18 @@ değişkenleri, `@/` takma adı), lucide-react ikonları, react-router. Adımlar
 Host uygulamanın `package.json` ve `components.json` dosyaları paylaşılırsa bileşen sürümleri ve takma adlar
 birebir hizalanabilir.
 
+## Arama motorları ve yapay zekâ asistanları
+
+`npm run build`, `vite build` ardından `scripts/prerender.mjs` çalıştırır: `/`, `/en`, `/templates`, `/help`, `/about` ve
+`/player` için kendi başlığı, açıklaması, canonical adresi, JSON-LD verisi ve metni olan statik HTML ile `sitemap.xml`,
+`robots.txt`, `llms.txt` ve `llms-full.txt` yazar. Sayfa listesi `src/app/seo.ts`, yardım metinleri
+`src/features/video-editor/engine/help.ts` içindedir.
+
+| Derleme değişkeni | Anlamı |
+| --- | --- |
+| `VITE_SITE_URL` | Sitenin açık adresi (varsayılan `https://veditor.krea.tr`) |
+| `VITE_GSC_VERIFICATION` | İsteğe bağlı: Google Search Console "HTML etiketi" kodu |
+
 ## Test ve CI
 
 ```bash
@@ -292,7 +307,7 @@ npm install
 npx playwright install chromium
 npm run lint          # ESLint (typescript-eslint, react-hooks, react-refresh)
 npm run build         # tsc + vite build
-npm test              # Playwright duman testi (dist/ üzerinden)
+npm test              # Playwright testleri (dist/ üzerinden): smoke, effects, site
 ```
 
 Aynı adımlar GitHub Actions üzerinde her push ve pull request için otomatik çalışır (`.github/workflows/ci.yml`);

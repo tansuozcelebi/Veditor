@@ -131,7 +131,7 @@ export function defaultClip(patch: Partial<Clip> = {}): Clip {
     keyframes: [], grade: defaultGrade(), audioFx: defaultAudioFx(),
     speed: 1, speedCurve: 'none', curveFrom: 0, curveSpan: 0, keepPitch: true, reversedFrom: null,
     canvasFill: 'none', canvasColor: '#111111', chroma: defaultChroma(), mask: defaultMask(), vfx: defaultVfx(),
-    animIn: 'none', animInDur: 0.8, animOut: 'none', animOutDur: 0.6, animLoop: 'none', highlightColor: '#facc15',
+    animIn: 'none', animInDur: 0.8, animOut: 'none', animOutDur: 0.6, animLoop: 'none', highlightColor: '#facc15', wordTimes: [],
     magZoom: 2, magSize: 18, magShape: 'circle', magBorderColor: '#ffffff', magBorderWidth: 0.5, magShadow: true,
     ...patch,
   };
@@ -139,6 +139,7 @@ export function defaultClip(patch: Partial<Clip> = {}): Clip {
   c.keyframes = (patch.keyframes ?? []).map((k) => ({ ...k }));
   c.grade = defaultGrade(patch.grade);
   c.audioFx = defaultAudioFx(patch.audioFx);
+  c.wordTimes = [...(patch.wordTimes ?? [])];
   c.chroma = defaultChroma(patch.chroma); c.mask = defaultMask(patch.mask); c.vfx = defaultVfx(patch.vfx);
   c.transIn = defaultTransition(patch.transIn);
   c.transOut = defaultTransition(patch.transOut);
@@ -339,7 +340,7 @@ export class Store extends Emitter {
     c.duration = d1;
     // fades and transitions are kept on the outer edges only
     // keyframes are relative to the clip's start: the right half keeps the same motion, shifted
-    const right = defaultClip({ ...c, id: uid(), start: time, duration: first - d1, ...(c.kind === 'media' ? afterCut(c, d1) : {}), fadeIn: 0, transIn: defaultTransition(), transOut: { ...c.transOut }, keyframes: c.keyframes.map((k) => ({ ...k, t: k.t - d1 })) });
+    const right = defaultClip({ ...c, id: uid(), start: time, duration: first - d1, ...(c.kind === 'media' ? afterCut(c, d1) : {}), fadeIn: 0, transIn: defaultTransition(), transOut: { ...c.transOut }, keyframes: c.keyframes.map((k) => ({ ...k, t: k.t - d1 })), wordTimes: c.wordTimes.map((w) => w - d1) });
     c.fadeOut = 0; c.transOut = defaultTransition();
     this.project.clips.push(right);
     return right;
@@ -362,6 +363,7 @@ export class Store extends Emitter {
     const cut = time - c.start;
     if (c.kind === 'media') Object.assign(c, afterCut(c, cut));
     c.keyframes = c.keyframes.map((k) => ({ ...k, t: k.t - cut }));
+    c.wordTimes = c.wordTimes.map((w) => w - cut);
     c.start = time; c.duration = Math.max(MIN_EDIT, c.duration - cut); c.fadeIn = Math.min(c.fadeIn, c.duration);
   }
   /** Moves every clip on the tracks that starts at or after `from` by `delta` seconds. No history. */
@@ -615,6 +617,15 @@ export class Store extends Emitter {
       project: this.project,
       media: [...this.media.values()].map((m) => ({ id: m.id, name: m.name, kind: m.kind, duration: m.duration, width: m.width, height: m.height, size: m.size, type: m.type })),
     };
+  }
+  /** Puts another project in place of this one as one undoable step (a template, say); media stay in the library. */
+  replaceProject(project: Project) {
+    this.pushHistory();
+    this.project = { ...defaultProject(), ...project };
+    this.selection = { clipIds: new Set(), trackId: null, markerId: null };
+    this.dirty = true;
+    this.emit('selection');
+    this.emit('change', { reason: 'load' });
   }
   loadProject(project: Project) {
     this.project = { ...defaultProject(), ...project };

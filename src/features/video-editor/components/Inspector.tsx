@@ -12,6 +12,7 @@ import { CURVE_PRESETS, GRADE_PRESETS } from '../engine/grade';
 import { AUDIO_FX_PRESETS } from '../engine/audiofx';
 import { localAt } from '../engine/speed';
 import { CurveEditor } from './CurveEditor';
+import { SHORTCUTS } from '../engine/shortcuts';
 import { CanvasSection, PixelFxSection, SpeedSection, TextAnimSection } from './CapcutSections';
 import { autosaveEnabled, clearSession } from '../engine/autosave';
 import { customFonts, ensureFont, onFontsChange, registerFontFile } from '../engine/fonts';
@@ -516,7 +517,6 @@ function ProjectInspector({ onChange }: { onChange: () => void }) {
   const p = store.project;
   const commit = (patch: Partial<typeof p>) => { store.pushHistory(); Object.assign(p, patch); store.changed('project'); onChange(); };
   const matched = RESOLUTIONS.find((r) => r.w === p.width && r.h === p.height);
-  const rows: [string, string][] = [['I / O', 'sc.inOut'], [', / .', 'sc.insertOverwrite'], ["; / '", 'sc.liftExtract'], ['Alt+X', 'sc.clearMarks'], ['Space', 'sc.play'], ['S', 'sc.split'], ['T', 'sc.text'], ['Delete', 'sc.delete'], ['Shift+Delete', 'sc.rippleDelete'], ['Q / W', 'sc.rippleTrim'], ['Ctrl+K', 'sc.addEdit'], ['M', 'sc.marker'], ['Shift+M', 'sc.nextMarker'], ['Ctrl+Z', 'sc.undo'], ['Ctrl+Y', 'sc.redo'], ['Ctrl+D', 'sc.dup'], ['← / →', 'sc.frame'], ['Home / End', 'sc.home'], ['Ctrl+Scroll', 'sc.zoom']];
   return (
     <>
       <p className="text-muted-foreground text-xs">{t('inspector.noSelection')}</p>
@@ -538,7 +538,7 @@ function ProjectInspector({ onChange }: { onChange: () => void }) {
       <AutosaveSettings />
       <SectionTitle>{t('inspector.shortcuts')}</SectionTitle>
       <div className="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 text-xs">
-        {rows.map(([k, l]) => (<div key={k} className={cn('contents')}><kbd className="bg-muted rounded border px-1 font-mono text-[11px]">{k}</kbd><span>{t(l)}</span></div>))}
+        {SHORTCUTS.map(([k, l]) => (<div key={k} className={cn('contents')}><kbd className="bg-muted rounded border px-1 font-mono text-[11px]">{k}</kbd><span>{t(l)}</span></div>))}
       </div>
     </>
   );

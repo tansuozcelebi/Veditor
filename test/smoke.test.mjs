@@ -5,7 +5,7 @@ import net from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { chromium, devices } from 'playwright';
+import { chromium, devices } from './browser.mjs';
 import { findFfmpeg } from './gen-fixtures.mjs';
 
 const root = new URL('../', import.meta.url).pathname;
@@ -947,7 +947,7 @@ try {
   // ---- host-app menu navigation: leave the editor route and come back (unmount + remount) ----
   const beforeNav = await page.evaluate(() => { const { store, player } = window.veditor; player.seek(1.25); return { clips: store.project.clips.length, media: store.media.size, time: player.currentTime, pps: window.veditor.tl.pps }; });
   await page.evaluate(() => window.veditor.tl.zoomBy(1.7));
-  await page.click('nav a[href="/dashboard"]');
+  await page.click('nav a[href="/about"]');
   await page.waitForFunction(() => !document.getElementById('previewPanel'));
   const hostLeft = await page.evaluate(() => ({ mediaHosts: document.querySelectorAll('.ve-media-host').length, videos: document.querySelectorAll('video').length }));
   check('editor unmounts cleanly when leaving the route', hostLeft.mediaHosts === 0 && hostLeft.videos === 0, JSON.stringify(hostLeft));
@@ -1003,7 +1003,7 @@ try {
     await p2.evaluate(() => { const { api } = window.veditor.dock; api.getPanel('inspector').api.moveTo({ group: api.getPanel('library').group, position: 'center' }); });
     await p2.waitForTimeout(700);
     const stacked = await p2.evaluate(() => window.veditor.dock.api.getPanel('inspector').group.panels.map((x) => x.id));
-    await p2.click('nav a[href="/dashboard"]');
+    await p2.click('nav a[href="/about"]');
     await p2.waitForFunction(() => !document.getElementById('previewPanel'));
     await p2.click('nav a[href="/video-editor"]');
     await p2.waitForFunction(() => window.veditor && window.veditor.tl && document.querySelectorAll('.clip').length === 1);

@@ -8,6 +8,12 @@ import { useImportFiles } from '../hooks/useImportFiles';
 import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPanelProps, type MobileTab } from './EditorDock';
 import { ExportDialog } from './ExportDialog';
 import { RecordDialog } from './RecordDialog';
+import { AutoCaptionDialog } from './AutoCaptionDialog';
+import { TemplatesDialog } from './TemplatesDialog';
+import { HelpDialog } from './HelpDialog';
+import { Tour } from './Tour';
+import { tourSeen } from '../engine/tour';
+import { TEMPLATES, buildTemplate } from '../engine/templates';
 import { OpenProjectDialog } from './OpenProjectDialog';
 import { IMAGE_DEFAULT_DURATION, TEXT_DEFAULT_DURATION, formatTime, uid } from '../engine/state';
 import { supportedFormats } from '../engine/exporter';
@@ -17,6 +23,7 @@ import { cspViolations, isLocalMediaBlock, onCspViolation } from '../engine/csp'
 import { diagnostics, log, logDiagnostics } from '../engine/diagnostics';
 import type { Timeline } from '../engine/timeline';
 import { parseCaptions } from '../engine/captions';
+import { recogniser, splitAtPauses, wordsToLines } from '../engine/autocaptions';
 import { detectBeats } from '../engine/beats';
 import { PEAKS_PER_SECOND } from '../engine/media';
 import { reverseMedia, reverseWidth } from '../engine/reverse';
@@ -34,6 +41,10 @@ const CODEC_CORE_URL = `${import.meta.env.BASE_URL}ffmpeg/ffmpeg-core.js`;
 export interface VideoEditorProps {
   /** Hide the Veditor brand in the top bar (when the host app already has a header/menu). */
   embedded?: boolean;
+  /** Opens with this window in front (a route of the host app can point at it). */
+  show?: 'templates' | 'help';
+  /** Offer the introduction on the first visit. Default true. */
+  tour?: boolean;
   className?: string;
   /** Called with the exported file after a successful export. */
   onExport?: (result: ExportResult, fileName: string) => void;
@@ -69,7 +80,7 @@ export function VideoEditor(props: VideoEditorProps) {
   );
 }
 
-function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
+function EditorShell({ embedded, className, onExport, show, tour = true }: VideoEditorProps) {
   const ctx = useEditor();
   const { store, player, exporter } = ctx;
   const { t } = useI18n();
@@ -79,6 +90,10 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
   const phone = usePhoneLayout();
   const [mobileTab, setMobileTab] = useState<MobileTab>('timeline');
   const [recordOpen, setRecordOpen] = useState(false);
+  const [captionsOpen, setCaptionsOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(show === 'templates');
+  const [helpOpen, setHelpOpen] = useState(show === 'help');
+  const [touring, setTouring] = useState(() => tour && !show && !tourSeen());
   const [projectData, setProjectData] = useState<ProjectFile | null>(null);
   const [libSelected, setLibSelected] = useState<string | null>(null);
   const [dock, setDock] = useState<DockHandle | null>(null);
@@ -483,7 +498,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
 
   // ---------- debug / test handle ----------
   useEffect(() => {
-    (window as any).veditor = { audioFx: { build: buildAudioFx }, speed: { sourceAt, localAt }, detectBeats, freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
+    (window as any).veditor = { audioFx: { build: buildAudioFx }, speed: { sourceAt, localAt }, templates: { TEMPLATES, buildTemplate }, captioning: { recogniser, splitAtPauses, wordsToLines }, detectBeats, freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
     log('debug handle ready – window.veditor (diagnostics(), store, player, importFiles …)');
     return () => { delete (window as any).veditor; };
   }, [freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
@@ -523,7 +538,7 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
     return () => { off(); window.removeEventListener('pointerdown', down, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); };
   }, [phone, dock, store]);
 
-  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, lift: () => liftExtract(false), extract: () => liftExtract(true), addSticker, freeze: () => void freezeFrame(), reverse: () => void reverseSelected(), beats: () => void markBeats() };
+  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, autoCaptions: () => setCaptionsOpen(true), lift: () => liftExtract(false), extract: () => liftExtract(true), addSticker, freeze: () => void freezeFrame(), reverse: () => void reverseSelected(), beats: () => void markBeats() };
 
   // Every panel is a dockable panel: it can be dragged to another edge, stacked into tabs, resized,
   // closed and reopened. The arrangement is remembered, and the top bar can put it back.
@@ -558,12 +573,16 @@ function EditorShell({ embedded, className, onExport }: VideoEditorProps) {
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} />
+      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} />
       <RestoreBanner />
       {phone
         ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
         : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} onExported={onExport} />
+      {templatesOpen && <TemplatesDialog onClose={() => setTemplatesOpen(false)} />}
+      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} onTour={() => { setHelpOpen(false); setTouring(true); }} />}
+      {touring && <Tour onClose={() => setTouring(false)} onTab={setMobileTab} />}
+      {captionsOpen && <AutoCaptionDialog open onOpenChange={setCaptionsOpen} />}
       <RecordDialog open={recordOpen} onOpenChange={setRecordOpen} onRecorded={onRecorded} />
       <OpenProjectDialog data={projectData} onOpenChange={(o) => { if (!o) setProjectData(null); }} />
     </div>

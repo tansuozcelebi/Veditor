@@ -7,21 +7,22 @@
   "scripts": {
     "dev": "vite --port 8080 --open",
     "start": "vite --port 8080 --open",
-    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && node scripts/prerender.mjs",
     "preview": "vite preview --port 8080",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
-    "test": "node test/smoke.test.mjs && node test/effects.test.mjs",
+    "test": "node test/smoke.test.mjs && node test/effects.test.mjs && node test/site.test.mjs",
     "deploy": "node scripts/deploy-siteground.mjs",
     "deploy:dry": "node scripts/deploy-siteground.mjs --dry-run",
-    "prebuild": "node scripts/copy-ffmpeg-core.mjs",
-    "predev": "node scripts/copy-ffmpeg-core.mjs",
-    "prestart": "node scripts/copy-ffmpeg-core.mjs"
+    "prebuild": "node scripts/copy-ffmpeg-core.mjs && node scripts/copy-ort.mjs",
+    "predev": "node scripts/copy-ffmpeg-core.mjs && node scripts/copy-ort.mjs",
+    "prestart": "node scripts/copy-ffmpeg-core.mjs && node scripts/copy-ort.mjs"
   },
   "dependencies": {
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
+    "@huggingface/transformers": "^3.8.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dockview-react": "^8.3.1",
@@ -56,5 +57,9 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "onnxruntime-node": "file:./scripts/stubs/empty",
+    "sharp": "file:./scripts/stubs/empty"
+  }
 }

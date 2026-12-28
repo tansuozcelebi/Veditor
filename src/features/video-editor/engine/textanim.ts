@@ -57,8 +57,10 @@ export function textFrame(c: Clip, t: number): TextFrame | null {
     case 'blink': f.alpha *= Math.floor(t * 2.5) % 2 ? 0.15 : 1; break;
     case 'wave': glyphs.push((g, o) => { o.dy += 0.18 * Math.sin(t * 5 - g.i * 0.55); }); break;
     case 'rainbow': glyphs.push((g, o) => { o.color = `hsl(${Math.round((t * 120 + g.i * 22) % 360)} 95% 62%)`; }); break;
-    // the word being said lights up: words share the clip's time evenly
-    case 'karaoke': glyphs.push((g, o) => { if (g.word === Math.min(g.words - 1, Math.floor((t / c.duration) * g.words))) { o.color = c.highlightColor; o.scale *= 1.08; } }); break;
+    // the word being said lights up: words share the clip's time evenly unless their times are known
+    case 'karaoke': glyphs.push((g, o) => {
+      const said = c.wordTimes.length === g.words ? c.wordTimes.reduce((n, w, i) => (w <= t ? i : n), 0) : Math.min(g.words - 1, Math.floor((t / c.duration) * g.words));
+      if (g.word === said) { o.color = c.highlightColor; o.scale *= 1.08; } }); break;
     default: break;
   }
   if (glyphs.length) f.glyph = (g) => { const o: GlyphFx = { alpha: 1, dy: 0, scale: 1 }; for (const fn of glyphs) fn(g, o); return o; };
