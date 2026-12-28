@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppWindow, Circle, Copy, ExternalLink, Maximize2, MonitorUp, PictureInPicture2, RotateCw, Square, Volume2, VolumeX } from 'lucide-react';
+import { AppWindow, Circle, Copy, ExternalLink, Globe2, Library, Maximize2, MonitorUp, PictureInPicture2, RotateCw, Square, Volume2, VolumeX, X } from 'lucide-react';
 import Hls from 'hls.js';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -8,9 +8,14 @@ import { Badge } from '@/components/ui/badge';
 import { formatBytes, formatTime } from '@/features/video-editor';
 import { cn } from '@/lib/utils';
 import type { Channel } from '../engine/catalog';
-import { useI18n } from '../engine/i18n';
+import { t as tt, useI18n } from '../engine/i18n';
 import { canRecord, captureFrom, isMp4, startRecording, startSegmentRecording, toMp4, type Recording } from '../engine/recorder';
-import { switchChannel } from '../engine/motion';
+import { switchChannel, toggleLayer } from '../engine/motion';
+import { prefs } from '../engine/prefs';
+import { onRecordings, savedRecordings, saveRecording, type SavedRecording } from '../engine/recordings';
+import { Connecting } from './Connecting';
+import { RadioStage } from './RadioStage';
+import { RecordingsDialog } from './RecordingsDialog';
 import { TimeshiftBar } from './TimeshiftBar';
 
 type Status = 'idle' | 'loading' | 'playing' | 'error';
@@ -40,7 +45,7 @@ function frameSupport(url: string): { ok: true } | { ok: false; reason: 'insecur
  * segments through Media Source Extensions. That also makes the picture same-origin, which is what
  * lets the recorder capture it at all.
  */
-export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed, onPlaying, className }: {
+export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed, onPlaying, onDismiss, globe, globeOpen = false, onGlobe, className }: {
   channel: Channel | null;
   /** Which way the switch went (-1 previous, +1 next, 0 picked from the list) – the picture slides in from there. */
   direction?: number;
@@ -50,6 +55,12 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
   onFailed?: (channel: Channel, reason: Exclude<ErrorKind, 'errPolicy'>) => void;
   /** A picture arrived – whatever was remembered about this channel is out of date. */
   onPlaying?: (channel: Channel) => void;
+  /** Closes a channel that would not open. */
+  onDismiss?: () => void;
+  /** Lies over the picture while `globeOpen`; what plays then goes on in the corner. */
+  globe?: React.ReactNode;
+  globeOpen?: boolean;
+  onGlobe?: (open: boolean) => void;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -72,8 +83,26 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
   const [result, setResult] = useState<Recording | null>(null);
   /** Progress of the conversion to MP4, while one runs. */
   const [converting, setConverting] = useState<number | null>(null);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(() => prefs.settings().muted);
+  const [volume, setVolume] = useState(() => prefs.settings().volume);
+  // remembered for the next visit, but not on every step of a drag; sharing mutes for its own reasons
+  const sharingRef = useRef(false); sharingRef.current = sharing;
+  useEffect(() => {
+    const id = setTimeout(() => { const s = prefs.settings(); if (!sharingRef.current && (s.volume !== volume || s.muted !== muted)) prefs.update({ volume, muted }); }, 400);
+    return () => clearTimeout(id);
+  }, [volume, muted]);
+  const [saved, setSaved] = useState<SavedRecording[]>([]);
+  const [listOpen, setListOpen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const read = () => void savedRecordings().then((l) => { if (alive) setSaved(l); });
+    read();
+    const off = onRecordings(read);
+    return () => { alive = false; off(); };
+  }, []);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const shown = !!globe && globeOpen;
+  useEffect(() => { toggleLayer(layerRef.current, shown); }, [shown]);
   const [attempt, setAttempt] = useState(0);
   /** The channel is shown in a frame instead of the player (the third way out of a failed stream). */
   const [framed, setFramed] = useState(false);
@@ -101,6 +130,7 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
     const onViolation = (e: SecurityPolicyViolationEvent) => { if (/media|connect|worker/.test(e.effectiveDirective)) blocked = true; };
     document.addEventListener('securitypolicyviolation', onViolation);
     const fail = (kind: ErrorKind) => {
+      clearTimeout(patience);
       const final = blocked ? 'errPolicy' : kind;
       setErrorKind(final);
       setStatus('error');
@@ -134,11 +164,14 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
       void video.play().catch(() => {});
     }
 
-    const onPlaying = () => { setStatus('playing'); reportRef.current.onPlaying?.(channel); };
+    // a host that accepts the connection and then says nothing would leave it connecting for ever
+    const patience = setTimeout(() => { if (video.readyState < 2) fail('errNetwork'); }, 25000);
+    const onPlaying = () => { clearTimeout(patience); setStatus('playing'); reportRef.current.onPlaying?.(channel); };
     const onError = () => fail(video.error?.code === 4 ? 'errMedia' : 'errNetwork');
     video.addEventListener('playing', onPlaying);
     video.addEventListener('error', onError);
     return () => {
+      clearTimeout(patience);
       document.removeEventListener('securitypolicyviolation', onViolation);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('error', onError);
@@ -230,11 +263,14 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
       toast.error(t('rec.failed', { e: String((e as Error)?.message ?? e) }));
       return;
     }
+    // stored before anything else happens to it: whatever goes wrong from here on, it is not lost
+    const id = await saveRecording(done).catch((e) => { toast.error(t('recs.failed', { e: String((e as Error)?.message ?? e) }), { duration: 15000 }); return null; });
     // every recording is offered as .mp4; a TS or WebM one is converted here, in the browser
     if (!isMp4(done)) {
       setConverting(0);
       try {
         done = await toMp4(done, (r) => setConverting(r));
+        if (id) await saveRecording(done, id).catch(() => { /* the original is still there */ });
       } catch (e) {
         const ext = done.fileName.split('.').pop() ?? '';
         toast.warning(t('rec.convertFailed', { ext, e: String((e as Error)?.message ?? e).split('\n')[0] }), { duration: 10000 });
@@ -246,9 +282,20 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
     toast.success(t('rec.done', { size: formatBytes(done.blob.size) }));
   }, [t]);
 
-  // stop everything when the page goes away, so no capture keeps running in the background
+  // closing the tab would take a running recording with it: the browser asks first
+  useEffect(() => {
+    if (recordingMs === null && converting === null) return;
+    const ask = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [recordingMs === null, converting === null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Stop everything when the page goes away, so no capture keeps running in the background. What was
+  // being recorded is finished and stored, not thrown away: going to another menu page is no cancel.
   useEffect(() => () => {
-    recorderRef.current?.cancel();
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    void rec?.stop().then((r) => saveRecording(r)).then(() => toast.success(tt('recs.kept')), (e) => toast.error(tt('recs.failed', { e: String((e as Error)?.message ?? e) })));
     shareRef.current?.getTracks().forEach((track) => track.stop());
     hlsRef.current?.destroy();
   }, []);
@@ -258,20 +305,24 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)} id="playerPanel">
       {/* on a phone the picture is a 16:9 band at the top, so the channel list keeps the rest */}
-      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center bg-black max-[900px]:aspect-video max-[900px]:flex-none" id="playerStage">
+      <div ref={stageRef} className={cn("relative flex min-h-0 flex-1 items-center justify-center bg-black max-[900px]:flex-none", shown ? 'max-[900px]:h-[36dvh]' : 'max-[900px]:aspect-video')} id="playerStage">
         <video
           ref={videoRef}
           id="playerVideo"
-          className="max-h-full max-w-full"
+          className={cn('max-h-full max-w-full', shown && (status === 'playing' ? 'absolute right-14 bottom-3 z-20 aspect-video w-56 cursor-pointer rounded-lg bg-black shadow-2xl ring-1 ring-white/25 max-[900px]:w-32' : 'invisible'))}
           playsInline
           autoPlay
           controls={false}
-          onClick={() => { const v = videoRef.current!; if (v.paused) void v.play().catch(() => {}); else v.pause(); }}
+          onClick={() => { const v = videoRef.current!; if (shown) onGlobe?.(false); else if (v.paused) void v.play().catch(() => {}); else v.pause(); }}
         />
-        {status === 'idle' && !sharing && <p className="text-muted-foreground absolute text-sm" id="playerIdle">{t('player.idle')}</p>}
-        {status === 'loading' && <p className="absolute text-sm text-white/80" id="playerLoading">{t('player.loading')}</p>}
+        {channel?.kind === 'radio' && !sharing && !shown && status !== 'error' && <RadioStage channel={channel} playing={status === 'playing'} />}
+        {globe && <div ref={layerRef} className="absolute inset-0 z-10" id="globeLayer">{globe}</div>}
+        {status === 'idle' && !sharing && !shown && <p className="text-muted-foreground absolute text-sm" id="playerIdle">{t('player.idle')}</p>}
+        {status === 'loading' && channel && <Connecting channel={channel} />}
         {status === 'error' && !framed && (
-          <div className="absolute max-w-md p-6 text-center" id="playerError">
+          <div className="absolute z-30 max-w-md rounded-xl bg-black/85 max-[900px]:max-h-full max-[900px]:overflow-y-auto">
+          {onDismiss && <Button id="btnErrorClose" size="icon-sm" variant="ghost" className="absolute top-1.5 right-1.5" aria-label={t('player.dismiss')} title={t('player.dismiss')} onClick={onDismiss}><X /></Button>}
+          <div className="p-6 text-center max-[900px]:p-3" id="playerError">
             <p className="mb-1 font-semibold text-red-400">{t('player.error')}</p>
             <p className="mb-3 text-sm text-white/80">{t(`player.${errorKind}`)}</p>
             <div className="flex justify-center gap-2">
@@ -288,9 +339,10 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
             </div>
             {channel && !frameSupport(channel.url).ok && <p className="mt-2 text-[11px] text-white/50" id="frameUnavailable">{t('frame.no.' + (frameSupport(channel.url) as { reason: string }).reason)}</p>}
           </div>
+          </div>
         )}
         {channel && !sharing && (
-          <div ref={cardRef} id="nowPlayingCard" aria-hidden className="pointer-events-none absolute top-4 left-4 flex max-w-[70%] items-center gap-3 rounded-lg border border-white/10 bg-black/70 px-3 py-2 text-white shadow-xl backdrop-blur-sm" style={{ visibility: 'hidden', opacity: 0 }}>
+          <div ref={cardRef} id="nowPlayingCard" aria-hidden className="pointer-events-none absolute top-4 left-4 z-20 flex max-w-[70%] items-center gap-3 rounded-lg border border-white/10 bg-black/70 px-3 py-2 text-white shadow-xl backdrop-blur-sm" style={{ visibility: 'hidden', opacity: 0 }}>
             {channel.logo && <img data-anim src={channel.logo} alt="" className="size-9 shrink-0 rounded bg-white/10 object-contain" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />}
             <div className="min-w-0">
               <div data-anim className="text-[10px] font-semibold tracking-widest text-red-400 uppercase">● {t('player.nowPlaying')}</div>
@@ -314,10 +366,10 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
             />
           </div>
         )}
-        <TimeshiftBar videoRef={videoRef} hlsRef={hlsRef} enabled={status === 'playing' && !sharing} />
-        {sharing && <Badge className="absolute top-3 left-3 bg-blue-600 text-white">{t('share.on')}</Badge>}
+        <TimeshiftBar videoRef={videoRef} hlsRef={hlsRef} enabled={status === 'playing' && !sharing && !shown && channel?.kind !== 'radio'} />
+        {sharing && <Badge className="absolute top-3 left-3 z-20 bg-blue-600 text-white">{t('share.on')}</Badge>}
         {recordingMs !== null && (
-          <Badge className="absolute top-3 right-3 gap-1.5 bg-red-600 text-white" id="recBadge">
+          <Badge className="absolute top-3 right-3 z-20 gap-1.5 bg-red-600 text-white" id="recBadge">
             <Circle className="size-2 animate-pulse fill-current" /> {t('rec.on', { time: formatTime(recordingMs / 1000, { ms: false }) })}
           </Badge>
         )}
@@ -330,6 +382,7 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
           {channel?.quality && !sharing && <Badge variant="secondary" className="shrink-0 text-[10px]">{channel.quality}</Badge>}
         </div>
 
+        {globe && <Button id="btnGlobe" variant={shown ? 'secondary' : 'ghost'} size="sm" aria-pressed={shown} title={t(shown ? 'globe.hide' : 'globe.show')} onClick={() => onGlobe?.(!shown)}><Globe2 /> <span className="max-[900px]:hidden">{t('globe.button')}</span></Button>}
         <Button id="btnMute" variant="ghost" size="icon-sm" title={t('player.mute')} onClick={() => setMuted((m) => !m)}>{muted ? <VolumeX /> : <Volume2 />}</Button>
         <Slider id="playerVolume" className="w-24 max-[900px]:hidden" min={0} max={1} step={0.01} value={[volume]} onValueChange={(v) => { setVolume(v[0]); setMuted(v[0] === 0); }} aria-label={t('player.volume')} />
         <Button id="btnPip" variant="ghost" size="icon-sm" title={t('player.pip')} onClick={() => { const v = videoRef.current!; if (document.pictureInPictureElement) void document.exitPictureInPicture(); else void v.requestPictureInPicture?.().catch(() => {}); }}><PictureInPicture2 /></Button>
@@ -343,8 +396,10 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
         <Button id="btnRecord" size="sm" variant={recordingMs !== null ? 'destructive' : 'outline'} onClick={() => (recordingMs !== null ? void endRecording() : beginRecording())}>
           {recordingMs !== null ? <Square /> : <Circle />} {recordingMs !== null ? t('rec.stop') : t('rec.start')}
         </Button>
+        {saved.length > 0 && <Button id="btnRecordings" size="sm" variant="ghost" title={t('recs.title')} aria-label={t('recs.title')} onClick={() => setListOpen(true)}><Library /> <span className="tabular-nums">{saved.length}</span></Button>}
       </div>
 
+      {listOpen && <RecordingsDialog list={saved} onClose={() => setListOpen(false)} onSendToEditor={onSendToEditor && ((f) => void onSendToEditor(f))} />}
       {converting !== null && (
         <div className="flex items-center gap-2 border-t bg-sky-950/40 px-3 py-2 text-sm" id="recConverting">
           <span className="size-3 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />

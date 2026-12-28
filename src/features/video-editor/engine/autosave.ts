@@ -7,7 +7,7 @@ import type { Store } from './state';
 import type { ProjectFile } from './types';
 
 const DB = 'veditor-autosave';
-const VERSION = 1;
+const VERSION = 2; // 2 added the shelf of kept projects
 const DELAY = 1000;
 const ENABLED_KEY = 'veditor.autosave';
 
@@ -22,8 +22,10 @@ function open(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains('project')) db.createObjectStore('project');
       if (!db.objectStoreNames.contains('media')) db.createObjectStore('media');
+      if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects');
     };
-    req.onsuccess = () => resolve(req.result);
+    // a tab with a newer version must not wait for this one
+    req.onsuccess = () => { const db = req.result; db.onversionchange = () => db.close(); resolve(db); };
     req.onerror = () => reject(req.error);
   });
 }
@@ -60,6 +62,50 @@ export async function clearSession() {
   } catch { /* nothing to clear */ }
 }
 
+// ---------- projects put aside ----------
+// Whatever is about to be replaced – by a recording opened as a new project, or by new work started
+// without answering the restore question – is kept whole on this shelf until the user deletes it.
+export interface KeptProject { id: string; name: string; savedAt: number; clips: number; media: number; bytes: number }
+type KeptRow = SavedSession & { id: string };
+
+const changed = new Set<() => void>();
+/** Calls back whenever the shelf changes. */
+export const onKeptChange = (fn: () => void) => { changed.add(fn); return () => { changed.delete(fn); }; };
+
+/** Puts a session on the shelf. Throws when the browser will not store it, so nothing gets replaced. */
+export async function keepProject(s: SavedSession): Promise<string> {
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const db = await open();
+  try {
+    const tx = db.transaction('projects', 'readwrite');
+    tx.objectStore('projects').put({ id, savedAt: s.savedAt, file: structuredClone(s.file), media: s.media } satisfies KeptRow, id);
+    await done(tx);
+  } finally { db.close(); }
+  changed.forEach((f) => f());
+  return id;
+}
+export async function keptProjects(): Promise<KeptProject[]> {
+  try {
+    const db = await open();
+    const rows = await get(db.transaction('projects', 'readonly').objectStore('projects').getAll()) as KeptRow[];
+    db.close();
+    return rows.map((r) => ({ id: r.id, name: r.file.project.name, savedAt: r.savedAt, clips: r.file.project.clips.length, media: r.media.length, bytes: r.media.reduce((n, m) => n + m.file.size, 0) })).sort((a, b) => b.savedAt - a.savedAt);
+  } catch { return []; }
+}
+export async function keptProject(id: string): Promise<SavedSession | null> {
+  const db = await open();
+  try { return (await get(db.transaction('projects', 'readonly').objectStore('projects').get(id)) as KeptRow | undefined) ?? null; } finally { db.close(); }
+}
+export async function deleteKept(id: string) {
+  const db = await open();
+  try { const tx = db.transaction('projects', 'readwrite'); tx.objectStore('projects').delete(id); await done(tx); } finally { db.close(); }
+  changed.forEach((f) => f());
+}
+/** What is open in the editor right now, in the shape it is stored in. */
+export const sessionOf = (store: Store): SavedSession => ({
+  savedAt: Date.now(), file: store.toJSON(), media: [...store.media.values()].map((m) => ({ id: m.id, name: m.name, type: m.type, file: m.file })),
+});
+
 /**
  * Keeps the project saved while the editor is open. Saving starts once `arm()` is called – after
  * the user has answered the "restore the last session?" question, or made a change – so an empty
@@ -69,6 +115,8 @@ export class Autosaver {
   status: AutosaveStatus = { state: 'idle' };
   private timer: ReturnType<typeof setTimeout> | undefined;
   private armed = false;
+  /** Whether the session saved last time has been dealt with: restored, discarded, or put on the shelf. */
+  private settled = false;
   private saving: Promise<void> | null = null;
   private again = false;
   private stored = new Set<string>();
@@ -84,6 +132,8 @@ export class Autosaver {
 
   arm() { if (!this.armed) { this.armed = true; this.schedule(); } }
   get isArmed() { return this.armed; }
+  /** The earlier session was restored or discarded: the next save may take its place. */
+  settle() { this.settled = true; }
   setEnabled(on: boolean) {
     try { localStorage.setItem(ENABLED_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
     if (on) this.schedule(); else { clearTimeout(this.timer); this.set({ state: 'off' }); }
@@ -104,6 +154,9 @@ export class Autosaver {
   private async write() {
     this.set({ ...this.status, state: 'saving' });
     try {
+      // Work can begin without the earlier session ever having been looked at (a recording sent over from
+      // the live-TV page, a file dropped beside the restore banner). It is put aside, never written over.
+      if (!this.settled) { const earlier = await loadSession(); if (earlier) await keepProject(earlier); this.settled = true; }
       const file = this.store.toJSON();
       const db = await open();
       // media first, one file per transaction, so a file the quota refuses does not lose the project

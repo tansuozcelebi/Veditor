@@ -1460,6 +1460,8 @@ try {
     try {
       await phone.goto(tvUrl);
       await phone.waitForSelector('#channelList .channel-row', { timeout: 60000 });
+      await phone.click('#btnGlobe'); // the globe is taller than the picture it covers; this is about the player
+      await phone.waitForTimeout(700);
       const box = (id) => phone.evaluate((i) => { const r = document.getElementById(i).getBoundingClientRect(); return { y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; }, id);
       const small = {
         viewport: phone.viewportSize(),

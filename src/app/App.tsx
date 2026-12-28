@@ -1,8 +1,8 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { CircleHelp, Clapperboard, Info, LayoutTemplate, Tv } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { VideoEditor, createEditorSession, importFiles, setLang, useI18n } from '@/features/video-editor';
+import { OpenInEditorDialog, VideoEditor, createEditorSession, setLang, useI18n } from '@/features/video-editor';
 import { AboutPage, HelpPage } from './pages';
 import { pageAt } from './seo';
 // Live TV brings hls.js with it; loading it only on its own route keeps the editor's bundle small.
@@ -43,18 +43,26 @@ export function App() {
 /**
  * The live-TV page. ?playlist=<m3u url>&api=<iptv-org api base> points it at another list (a private
  * playlist, a mirror, or a stub in the tests); without them it loads the public iptv-org index.
- * A recording made here can be handed straight to the editor's session.
+ * &radio=<radio-browser api base> adds radio stations to such a list.
+ * A recording made here can be handed to the editor's session, whose own project is never replaced.
  */
 function PlayerPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const playlist = params.get('playlist');
-  const sources = playlist ? { playlist, api: params.get('api') ?? '' } : undefined;
+  const api = params.get('api') ?? '', radio = params.get('radio') ?? undefined;
+  const sources = useMemo(() => (playlist ? { playlist, api, radio } : undefined), [playlist, api, radio]);
+  const [handing, setHanding] = useState<{ file: File; done: (opened: boolean) => void } | null>(null);
   return (
-    <IptvViewer
-      sources={sources}
-      onRecorded={async (file) => { await importFiles(editorSession.store, [file]); navigate('/video-editor'); }}
-    />
+    <>
+      <IptvViewer sources={sources} onRecorded={(file) => new Promise<boolean>((done) => setHanding({ file, done }))} />
+      {handing && (
+        <OpenInEditorDialog
+          session={editorSession} file={handing.file}
+          onClose={(opened) => { handing.done(opened); setHanding(null); if (opened) navigate('/video-editor'); }}
+        />
+      )}
+    </>
   );
 }
 
