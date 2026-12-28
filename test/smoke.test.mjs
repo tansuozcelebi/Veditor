@@ -907,15 +907,22 @@ try {
   const menuItems = await page.evaluate(() => { const m = document.getElementById('contextMenu'); return m ? m.querySelectorAll('[data-slot=context-menu-item]').length : 0; });
   check('context menu opens on right-click', menuItems >= 6, `items=${menuItems}`);
   await page.keyboard.press('Escape');
-  await page.click('#btnExport');
-  await page.waitForSelector('#exFormat');
+  await page.click('#btnExportSettings');
   await page.selectOption('#exFormat', { index: await page.evaluate(() => [...document.querySelectorAll('#exFormat option')].findIndex((o) => /VP8/.test(o.textContent))) });
+  await page.selectOption('#exRes', { index: 1 });
+  await page.keyboard.press('Escape'); await page.waitForSelector('#exportSettings', { state: 'detached' });
   await page.evaluate(() => { const { store } = window.veditor; store.pushHistory(); for (const c of store.project.clips) { if (c.start >= 2) { store.removeClips([c.id], { silent: true }); continue; } if (c.start + c.duration > 2) c.duration = 2 - c.start; } store.changed('trim-for-ui-test'); });
-  await page.click('[data-testid=export-start]');
-  await page.waitForSelector('#exResult a[download]', { timeout: 30000 });
-  const dlg = await page.evaluate(() => ({ href: document.querySelector('#exResult a[download]').getAttribute('download'), status: document.getElementById('exStatus').textContent, size: window.__lastExport && window.__lastExport.blob.size }));
-  check('export dialog produces a downloadable file', /\.webm$/.test(dlg.href) && dlg.size > 10000, JSON.stringify(dlg));
-  await page.click('[data-testid=export-close]');
+  const sizeBefore = await page.evaluate(() => [window.veditor.store.project.width, window.veditor.store.project.height]);
+  // stopping it leaves no file behind
+  let downloads = 0; page.on('download', () => downloads++);
+  await page.click('#btnExport'); await page.click('[data-testid=export-cancel]'); await page.waitForSelector('#exportDialog', { state: 'detached' });
+  // one press: no second button to start, none to download
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#btnExport')]);
+  await file.saveAs(join(outDir, 'one-press.webm'));
+  await page.waitForSelector('#exportDialog', { state: 'detached' });
+  const made = spawnSync(findFfmpeg(), ['-hide_banner', '-i', join(outDir, 'one-press.webm')], { encoding: 'utf8' }).stderr;
+  const sizeAfter = await page.evaluate(() => [window.veditor.store.project.width, window.veditor.store.project.height]);
+  check('one press on Export makes the video and downloads it, with the chosen settings', downloads === 1 && /\.webm$/.test(file.suggestedFilename()) && /Video: vp8/.test(made) && !made.includes(`${sizeBefore.join('x')}`) && String(sizeBefore) === String(sizeAfter), JSON.stringify({ downloads, name: file.suggestedFilename(), video: made.match(/Video:.*/)?.[0]?.slice(0, 120), sizeBefore, sizeAfter }));
   await page.evaluate(() => { const { store } = window.veditor; store.undo(); });
 
   // ---- export (shorten the project first so the real-time export stays quick) ----

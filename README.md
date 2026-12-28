@@ -86,7 +86,7 @@ MediaRecorder desteği kısıtlıdır. Node 20+ gerekir.
 4. Bir klibi seçince **Özellikler** panelinde ses, fade, opaklık, ölçek, konum, kırpma/döndürme, efektler, keyframe animasyonu, geçişler ve yazı/büyüteç ayarları görünür.
    Seçtiğiniz medya aynı anda soldaki **Kaynak Oynatıcı**'da açılır; oradan izleyip **Ekle** ile zaman çizelgesine koyabilirsiniz.
 5. **Ses Kaydet** ile mikrofondan seslendirme kaydedin; kayıt oynatma kafasından başlar ve durdurunca ses kanalına eklenir.
-6. **Dışa Aktar** ile biçim, çözünürlük, FPS ve kaliteyi seçip başlatın. Dışa aktarma gerçek zamanlı çalışır
+6. **Dışa Aktar**'a basın; video hazırlanır ve bitince kendiliğinden iner. Biçim, çözünürlük, FPS ve kalite düğmenin yanındaki oktadır. Dışa aktarma gerçek zamanlı çalışır
    (5 dakikalık proje ≈ 5 dakika); sekmeyi ön planda tutun.
 
 ### Canlı TV (Oynatıcı sayfası)

@@ -1,4 +1,4 @@
-import { CircleHelp, Download, Files, FolderOpen, LayoutTemplate, Save } from 'lucide-react';
+import { ChevronDown, CircleHelp, Download, Files, FolderOpen, LayoutTemplate, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -8,7 +8,7 @@ import { useRef } from 'react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { formatBytes } from '../engine/state';
 
-export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onTemplates, onHelp, kept, onKept }: { /** How many projects are on the shelf. */ kept: number; onKept: () => void; onExport: () => void; onSave: (kind: 'full' | 'light') => void; onOpen: (file: File) => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode; onTemplates: () => void; onHelp: () => void }) {
+export function TopBar({ onExport, onExportSettings, onSave, onOpen, layout, embedded, status, onTemplates, onHelp, kept, onKept }: { /** How many projects are on the shelf. */ kept: number; onKept: () => void; onExport: () => void; onExportSettings: () => void; onSave: (kind: 'full' | 'light') => void; onOpen: (file: File) => void; layout?: React.ReactNode; embedded?: boolean; status?: React.ReactNode; onTemplates: () => void; onHelp: () => void }) {
   const { store } = useEditor();
   const { t, lang, setLang } = useI18n();
   useStoreEvents(['change', 'media']);
@@ -52,7 +52,10 @@ export function TopBar({ onExport, onSave, onOpen, layout, embedded, status, onT
           <NativeSelectOption value="tr">TR</NativeSelectOption><NativeSelectOption value="en">EN</NativeSelectOption>
         </NativeSelect></div>
         <Button id="btnHelp" variant="ghost" size="sm" title={t('help.title')} aria-label={t('help.title')} onClick={onHelp}><CircleHelp /> <span className="max-[1100px]:hidden">{t('help.title')}</span></Button>
-        <Button id="btnExport" size="sm" onClick={onExport}><Download /> <span className="max-[900px]:hidden">{t('export.button')}</span></Button>
+        <div className="flex">
+          <Button id="btnExport" size="sm" className="rounded-r-none" aria-label={t('export.button')} onClick={onExport}><Download /> <span className="max-[900px]:hidden">{t('export.button')}</span></Button>
+          <Button id="btnExportSettings" size="sm" className="border-background/30 w-7 rounded-l-none border-l px-0 has-[>svg]:px-0" title={t('export.settings')} aria-label={t('export.settings')} onClick={onExportSettings}><ChevronDown /></Button>
+        </div>
       </div>
     </header>
   );

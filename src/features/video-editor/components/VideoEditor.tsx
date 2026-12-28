@@ -6,7 +6,8 @@ import { EditorProvider, useEditor, useI18n, type EditorContextValue, type Edito
 import { TopBar } from './TopBar';
 import { useImportFiles } from '../hooks/useImportFiles';
 import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPanelProps, type MobileTab } from './EditorDock';
-import { ExportDialog } from './ExportDialog';
+import { ExportDialog, ExportSettingsDialog } from './ExportDialog';
+import { useExport } from '../hooks/useExport';
 import { RecordDialog } from './RecordDialog';
 import { AutoCaptionDialog } from './AutoCaptionDialog';
 import { LyricsDialog } from './LyricsDialog';
@@ -93,7 +94,9 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   const { t } = useI18n();
   const importFiles = useImportFiles();
   const timelineRef = useRef<Timeline | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
+  const exporting = useExport(onExport);
+  const startExport = useRef(exporting.start); startExport.current = exporting.start;
+  const [exportSettings, setExportSettings] = useState(false);
   const phone = usePhoneLayout();
   const [mobileTab, setMobileTab] = useState<MobileTab>('timeline');
   const [recordOpen, setRecordOpen] = useState(false);
@@ -450,7 +453,7 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
       else if ((ctrl && e.key.toLowerCase() === 'y') || (ctrl && e.shiftKey && e.key.toLowerCase() === 'z')) { e.preventDefault(); store.redo(); }
       else if (ctrl && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); }
       else if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); }
-      else if (ctrl && e.key.toLowerCase() === 'e') { e.preventDefault(); setExportOpen(true); }
+      else if (ctrl && e.key.toLowerCase() === 'e') { e.preventDefault(); void startExport.current(); }
       else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); store.selectClips(store.project.clips.map((c) => c.id)); }
       else if (e.key === 's' || e.key === 'S') { e.preventDefault(); splitSelected(); }
       else if (e.key === 't' || e.key === 'T') { e.preventDefault(); addTextClip(); }
@@ -594,12 +597,13 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={(f) => void openProjectFile(f)} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
+      <TopBar embedded={embedded} onExport={() => void exporting.start()} onExportSettings={() => setExportSettings(true)} onSave={saveProject} onOpen={(f) => void openProjectFile(f)} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
       <RestoreBanner />
       {phone
         ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
         : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}
-      <ExportDialog open={exportOpen} onOpenChange={setExportOpen} onExported={onExport} />
+      <ExportDialog job={exporting} />
+      {exportSettings && <ExportSettingsDialog job={exporting} onClose={() => setExportSettings(false)} />}
       {templatesOpen && <TemplatesDialog onClose={() => setTemplatesOpen(false)} />}
       {keptOpen && <KeptProjectsDialog projects={kept} onClose={() => setKeptOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} onTour={() => { setHelpOpen(false); setTouring(true); }} />}
