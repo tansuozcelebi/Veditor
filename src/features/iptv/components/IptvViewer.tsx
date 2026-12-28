@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Menu, RefreshCw, Radar, Square, Tv, X } from 'lucide-react';
+import { ChevronDown, Menu, RefreshCw, Radar, Square, Tv, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import { DEFAULT_SOURCES, facets as buildFacets, loadCatalog, type Catalog, type
 import { DEFAULT_SETTINGS, PANEL_WIDTH, prefs, type ViewSettings } from '../engine/prefs';
 import { canScan, DEFAULT_THREADS, startScan, type ScanHandle, type ScanProgress } from '../engine/prober';
 import { useI18n } from '../engine/i18n';
-import { introPage } from '../engine/motion';
+import { introPage, unfold } from '../engine/motion';
 import { loadRadio, withRadio } from '../engine/radio';
 import { hasWebGL } from '../engine/webgl';
 
@@ -34,6 +34,8 @@ export interface IptvViewerProps {
   className?: string;
 }
 
+/** A phone, upright or on its side. */
+const PHONE = '(max-width: 900px), (pointer: coarse) and (max-height: 500px)';
 const clampWidth = (w: number) => Math.round(Math.max(PANEL_WIDTH.min, Math.min(PANEL_WIDTH.max, window.innerWidth * 0.6, w)));
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
@@ -72,11 +74,15 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
   const [scan, setScan] = useState<ScanProgress | null>(null);
   const scanRef = useRef<ScanHandle | null>(null);
   const [wide, setWide] = useState(() => typeof matchMedia === 'function' ? matchMedia('(min-width: 901px)').matches : true);
-  const [filtersOpen, setFiltersOpen] = useState(wide && settings.filtersOpen);
+  // on a phone the menu is an accordion: one section is open at a time, or none
+  const [section, setSection] = useState<'list' | 'filters' | null>('list');
+  const filtersOpen = wide ? settings.filtersOpen : section === 'filters';
+  const menuOpen = wide || settings.menuOpen, listOpen = wide || section === 'list';
+  const folded = !menuOpen || (!wide && !section);
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
     const mq = matchMedia('(min-width: 901px)');
-    const apply = () => { setWide(mq.matches); setFiltersOpen(mq.matches && prefs.settings().filtersOpen); };
+    const apply = () => { setWide(mq.matches); };
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, []);
@@ -166,9 +172,18 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
   const play = useCallback((c: Channel) => { awaited.current = c.key; setSelected(c); prefs.markPlayed(c.key); }, []);
   // which way the last switch went, so the picture slides in from that side (0: picked from the list)
   const [direction, setDirection] = useState(0);
-  const pick = useCallback((c: Channel) => { setDirection(0); play(c); }, [play]);
+  const fullRef = useRef<((landscape: boolean) => void) | null>(null);
+  const pick = useCallback((c: Channel) => {
+    setDirection(0); play(c);
+    if (prefs.settings().openFull && window.matchMedia(PHONE).matches) fullRef.current?.(c.kind === 'tv');
+  }, [play]);
   const rootRef = useRef<HTMLDivElement>(null);
   const asideRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLDivElement>(null);
+  const toggleMenu = () => { if (!prefs.settings().menuOpen && !section) setSection('list'); prefs.update({ menuOpen: !prefs.settings().menuOpen }); };
+  const started = useRef(false);
+  useEffect(() => { if (started.current && !wide && menuOpen) unfold(menuRef.current); }, [menuOpen, wide]);
+  useEffect(() => { if (started.current && !wide && section === 'list') unfold(listRef.current); started.current = true; }, [section, wide]);
   useEffect(() => (rootRef.current ? introPage(rootRef.current) : undefined), []);
 
   // ---------- stepping through the list ----------
@@ -268,10 +283,12 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
 
   return (
     <div ref={rootRef} className={cn('veditor-iptv bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 overflow-hidden max-[900px]:flex-col', className)}>
-      <aside ref={asideRef} style={wide ? { width: settings.panelWidth } : undefined} className="bg-card relative flex min-w-0 shrink-0 flex-col border-r max-[900px]:order-2 max-[900px]:h-auto max-[900px]:min-h-0 max-[900px]:w-full max-[900px]:flex-1 max-[900px]:border-r-0" id="channelPanel">
+      <aside ref={asideRef} style={wide ? { width: settings.panelWidth } : undefined} className={cn('bg-card relative flex min-w-0 shrink-0 flex-col border-r max-[900px]:order-2 max-[900px]:h-auto max-[900px]:min-h-0 max-[900px]:w-full max-[900px]:border-r-0', folded ? 'max-[900px]:flex-none' : 'max-[900px]:flex-1')} data-folded={folded} id="channelPanel">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <Tv className="size-4 shrink-0 text-red-500" />
-          <div className="min-w-0 flex-1">
+          <div className="relative min-w-0 flex-1">
+            {/* the whole heading is the handle on a phone */}
+            {!wide && <button id="btnMenu" type="button" className="absolute -inset-2 z-10" aria-expanded={menuOpen} aria-controls="channelMenu" aria-label={t(menuOpen ? 'menu.close' : 'menu.open')} onClick={toggleMenu} />}
             <h1 className="truncate text-sm font-semibold">{t('title')}</h1>
             <p className="text-muted-foreground truncate text-[11px]" id="catalogReport">
               {catalog
@@ -283,14 +300,15 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
                 : t('subtitle')}
             </p>
           </div>
-          <Button
+          {!wide && <Button id="btnMenuChevron" variant="ghost" size="icon-sm" tabIndex={-1} aria-hidden onClick={toggleMenu}><ChevronDown className={cn('transition-transform duration-300', menuOpen && 'rotate-180')} /></Button>}
+          {wide && <Button
             id="btnFilters" variant="ghost" size="icon-sm" title={t('filter.toggle')}
             aria-expanded={filtersOpen} aria-controls="filterBar"
-            onClick={() => { if (wide) prefs.update({ filtersOpen: !filtersOpen }); setFiltersOpen(!filtersOpen); }}
+            onClick={() => prefs.update({ filtersOpen: !filtersOpen })}
           >
             {filtersOpen ? <X /> : <Menu />}
             {!filtersOpen && narrowed && <span className="absolute mt-4 ml-4 size-1.5 rounded-full bg-red-500" />}
-          </Button>
+          </Button>}
           <Button
             id="btnScan" variant="ghost" size="icon-sm" disabled={loading || !shown.length}
             title={scan ? t('scan.stop') : t('scan.start', { n: shown.length, threads: DEFAULT_THREADS })}
@@ -303,8 +321,10 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
           </Button>
         </div>
 
+        {menuOpen && <div ref={menuRef} id="channelMenu" className={cn('flex flex-col', !folded && 'min-h-0 flex-1')}>
         <FilterBar
-          settings={settings} facets={facets} search={search} open={filtersOpen} insecure={insecure} onSearch={onSearch}
+          settings={settings} facets={facets} search={search} open={filtersOpen} insecure={insecure} narrow={!wide} narrowed={narrowed}
+          onToggle={() => setSection(section === 'filters' ? 'list' : 'filters')} onSearch={(v) => { onSearch(v); if (!wide) setSection('list'); }}
           onChange={(patch) => prefs.update(patch)}
           onReset={() => { setSearch(''); prefs.reset(); }}
         />
@@ -337,10 +357,12 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
                 </div>
               )
               : null}
-            <LayoutBar settings={settings} count={shown.length} onChange={(patch) => prefs.update(patch)} />
-            <ChannelList channels={shown} selectedKey={selected?.key ?? null} onSelect={pick} favoriteVersion={version} resetKey={listKey} view={settings} />
+            <LayoutBar settings={settings} count={shown.length} onChange={(patch) => { prefs.update(patch); if (!wide) setSection('list'); }}
+              open={listOpen} onToggle={wide ? undefined : () => setSection(section === 'list' ? null : 'list')} />
+            {listOpen && <div ref={listRef} id="channelSection" className="flex min-h-0 flex-1 flex-col"><ChannelList channels={shown} selectedKey={selected?.key ?? null} onSelect={pick} favoriteVersion={version} resetKey={listKey} view={settings} /></div>}
           </>
         )}
+        </div>}
         {wide && (
           <div
             id="panelResize" role="separator" aria-orientation="vertical" aria-label={t('layout.width')} title={t('layout.width')} tabIndex={0}
@@ -354,9 +376,10 @@ export function IptvViewer({ sources = DEFAULT_SOURCES, onRecorded, className }:
         )}
       </aside>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col max-[900px]:order-1 max-[900px]:flex-none max-[900px]:border-b" id="playerColumn">
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col max-[900px]:order-1 max-[900px]:border-b', !folded && 'max-[900px]:flex-none')} id="playerColumn">
         <StreamPlayer channel={selected} direction={direction} onSendToEditor={sendToEditor} onFailed={onFailed} onPlaying={onPlaying}
           onDismiss={() => { awaited.current = null; setSelected(null); if (canGlobe) setGlobeOpen(true); }}
+          onStep={step} canStep={shown.length > 1} fullRef={fullRef} fill={folded}
           globeOpen={globeOpen} onGlobe={setGlobeOpen}
           globe={canGlobe ? (
             <Suspense fallback={null}>

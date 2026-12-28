@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Search, Star, X } from 'lucide-react';
+import { ChevronDown, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
@@ -10,7 +10,7 @@ import { NativeSelect, NativeSelectOption, NativeSelectGroup } from '@/component
 import { useI18n } from '../engine/i18n';
 import { DEFAULT_SETTINGS, prefs, type SortKey, type ViewSettings } from '../engine/prefs';
 import type { Facet } from '../engine/catalog';
-import { revealFilters } from '../engine/motion';
+import { revealFilters, unfold } from '../engine/motion';
 
 const SORTS: SortKey[] = ['name', 'name-desc', 'group', 'country', 'recent', 'playlist'];
 
@@ -42,7 +42,7 @@ function FacetSelect({ id, label, value, options, onChange, className }: {
  * The search box is always there; the rest folds away behind the header's menu button, because on a
  * phone it is taller than the list it filters.
  */
-export function FilterBar({ settings, facets, search, open, insecure, onSearch, onChange, onReset }: {
+export function FilterBar({ settings, facets, search, open, narrow, narrowed, onToggle, insecure, onSearch, onChange, onReset }: {
   /** Channels this page cannot open because their address is not https. */
   insecure: number;
   settings: ViewSettings;
@@ -51,6 +51,11 @@ export function FilterBar({ settings, facets, search, open, insecure, onSearch, 
   search: string;
   /** Whether the facets, the sort order and the switches are shown. */
   open: boolean;
+  /** A phone, where the filters are a section of the accordion and this bar carries its heading. */
+  narrow: boolean;
+  /** Some filter is on. */
+  narrowed: boolean;
+  onToggle: () => void;
   onSearch: (v: string) => void;
   onChange: (patch: Partial<ViewSettings>) => void;
   onReset: () => void;
@@ -60,13 +65,14 @@ export function FilterBar({ settings, facets, search, open, insecure, onSearch, 
   const marked = prefs.unplayableCount() + insecure;
   const barRef = useRef<HTMLDivElement>(null);
   // the drawer's controls drop in when it opens
-  useEffect(() => { if (open) revealFilters(barRef.current?.querySelector('[data-filter-drawer]') ?? null); }, [open]);
+  useEffect(() => { if (!open) return; const drawer = barRef.current?.querySelector<HTMLElement>('[data-filter-drawer]') ?? null; if (narrow) unfold(drawer); else revealFilters(drawer); }, [open, narrow]);
   const dirty = (['group', 'category', 'country', 'language'] as const).some((k) => settings[k])
     || settings.kind !== 'all' || settings.onlyFavorites || !settings.hideNsfw || !!search || settings.sort !== DEFAULT_SETTINGS.sort;
 
   return (
-    <div ref={barRef} className="flex shrink-0 flex-col gap-2 border-b p-2.5" id="filterBar" data-open={open}>
-      <div className="relative">
+    <div ref={barRef} className={cn('flex flex-col gap-2 border-b p-2.5', narrow && open ? 'min-h-0 flex-1' : 'shrink-0')} id="filterBar" data-open={open}>
+      <div className="flex shrink-0 items-center gap-2">
+      <div className="relative min-w-0 flex-1">
         <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2" />
         <Input
           id="channelSearch" className="h-8 pr-8 pl-8" placeholder={t('search')} value={search} spellCheck={false}
@@ -78,8 +84,16 @@ export function FilterBar({ settings, facets, search, open, insecure, onSearch, 
           </button>
         )}
       </div>
+      {narrow && (
+        <Button id="btnFilters" size="sm" variant={open ? 'secondary' : 'outline'} aria-expanded={open} aria-controls="filterBar" onClick={onToggle}>
+          <SlidersHorizontal /> {t('filter.title')}
+          {!open && narrowed && <span className="size-1.5 rounded-full bg-red-500" />}
+          <ChevronDown className={cn('transition-transform duration-300', open && 'rotate-180')} />
+        </Button>
+      )}
+      </div>
 
-      {open && (<div data-filter-drawer className="flex flex-col gap-2">
+      {open && (<div data-filter-drawer className={cn('flex flex-col gap-2', narrow && 'min-h-0 flex-1 gap-4 overflow-y-auto pt-1 pb-3')}>
       <div className="grid grid-cols-2 gap-2">
         <FacetSelect id="filterGroup" label={t('filter.group')} value={settings.group} options={facets.groups} onChange={(group) => onChange({ group })} />
         <FacetSelect id="filterCategory" label={t('filter.category')} value={settings.category} options={facets.categories} onChange={(category) => onChange({ category })} />
@@ -109,6 +123,12 @@ export function FilterBar({ settings, facets, search, open, insecure, onSearch, 
           <Switch id="autoCheck" checked={settings.autoCheck} onCheckedChange={(autoCheck) => onChange({ autoCheck })} />
           {t('scan.auto')}
         </Label>
+        {narrow && (
+          <Label className="gap-1.5 text-xs">
+            <Switch id="openFull" checked={settings.openFull} onCheckedChange={(openFull) => onChange({ openFull })} />
+            {t('full.onPick')}
+          </Label>
+        )}
         {marked > 0 && (
           <Label className="gap-1.5 text-xs min-[641px]:hidden" title={t('hide.hint')}>
             <Switch id="hideUnplayableSm" checked={settings.hideUnplayable} onCheckedChange={(hideUnplayable) => onChange({ hideUnplayable })} />
