@@ -485,7 +485,7 @@ function MagnifierInspector({ clip: c, upd, live, commit }: { clip: Clip; upd: U
 
 function TrackInspector({ track: tr }: { track: Track }) {
   const { store } = useEditor();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const toggles: [keyof Track, string, string][] = [['muted', 'inspector.trackMute', '🔇'], ['solo', 'inspector.trackSolo', 'S'], ['locked', 'inspector.trackLock', '🔒']];
   if (tr.kind === 'video') toggles.push(['hidden', 'inspector.trackHidden', '👁']);
   return (
@@ -500,6 +500,13 @@ function TrackInspector({ track: tr }: { track: Track }) {
             {(['srt', 'vtt'] as const).map((f) => (
               <Button key={f} id={'btnExport' + f.toUpperCase()} size="xs" variant="outline" onClick={() => downloadText(`${tr.name.replace(/[\\/:*?"<>|]+/g, '_')}.${f}`, formatCaptions(cuesFromClips(store.clipsOnTrack(tr.id)), f), f === 'srt' ? 'application/x-subrip' : 'text/vtt')}>⇩ {f.toUpperCase()}</Button>
             ))}
+          </div>
+        </Field>
+      )}
+      {tr.kind === 'video' && store.clipsOnTrack(tr.id).some((c) => c.kind === 'text') && (
+        <Field label={t('cc.shift')}>
+          <div className="flex gap-1.5" data-testid="caption-shift">
+            {[-0.5, -0.1, 0.1, 0.5].map((d) => <Button key={d} data-shift={d} size="xs" variant="outline" onClick={() => store.shiftTexts(tr.id, d)}>{d > 0 ? '+' : '−'}{Math.abs(d).toLocaleString(lang)} {t('unit.s')}</Button>)}
           </div>
         </Field>
       )}

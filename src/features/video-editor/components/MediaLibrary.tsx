@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react';
-import { Mic, Music, Plus, X } from 'lucide-react';
+import { Captions, Mic, Music, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
@@ -9,8 +9,8 @@ import { ACCEPT_ATTRIBUTE, AUDIO_ACCEPT_ATTRIBUTE } from '../engine/media';
 import type { MediaItem } from '../engine/types';
 import { cn } from '@/lib/utils';
 
-export function MediaLibrary({ onAdd, onRecord, onDragStart, selectedId, onSelect, onRemove }: {
-  onAdd: (mediaId: string) => void; onRecord: () => void; onDragStart: (m: MediaItem) => void;
+export function MediaLibrary({ onAdd, onRecord, onCaptions, onDragStart, selectedId, onSelect, onRemove }: {
+  onAdd: (mediaId: string) => void; onRecord: () => void; onCaptions: (mediaId: string) => void; onDragStart: (m: MediaItem) => void;
   selectedId: string | null; onSelect: (id: string) => void; onRemove: (m: MediaItem) => void;
 }) {
   const { store } = useEditor();
@@ -71,6 +71,7 @@ export function MediaLibrary({ onAdd, onRecord, onDragStart, selectedId, onSelec
               </div>
               <div className="actions">
                 <Button size="icon-xs" variant="secondary" title={t('library.addToTimeline')} onClick={(e) => { e.stopPropagation(); onAdd(m.id); }}><Plus /></Button>
+                {m.kind === 'audio' && <Button size="icon-xs" variant="secondary" data-captions={m.id} title={t('autocc.hint')} aria-label={t('autocc.hint')} onClick={(e) => { e.stopPropagation(); onCaptions(m.id); }}><Captions /></Button>}
                 <Button size="icon-xs" variant="secondary" title={t('library.remove')} onClick={(e) => { e.stopPropagation(); onRemove(m); }}><X /></Button>
               </div>
               {m.analyzing && <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-[11px] text-white">{t('library.analyzing')}</div>}

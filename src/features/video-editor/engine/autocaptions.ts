@@ -128,6 +128,8 @@ export async function transcribeClips(clips: Clip[], media: Map<string, MediaIte
       if (last && last.part === p && !/^\s/.test(w.text) && !UNSPACED.has(o.language)) { last.text += w.text; last.end = place(Math.max(w.end, w.start)); continue; }
       // the first word after a silence is often said to start with the silence; nobody takes that long over a word
       if (w.end - w.start > 1.5) w.start = w.end - 0.7;
+      const fair = 0.35 + 0.1 * w.text.trim().length;
+      if (last?.part !== p && w.end - w.start > 2 * fair) w.start = w.end - fair;
       out.push({ text: w.text, start: place(w.start), end: place(Math.max(w.end, w.start)), part: p });
     }
   }

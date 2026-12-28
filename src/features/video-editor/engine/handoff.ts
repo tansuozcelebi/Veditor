@@ -5,14 +5,18 @@
 import { importFiles } from './media';
 import { deleteKept, keepProject, keptProject, loadSession, sessionOf, type SavedSession } from './autosave';
 import { defaultProject, Store } from './state';
+import { applyView, viewOf } from './view';
+import { restoreFonts } from './fonts';
 import type { EditorSession } from '../hooks/useEditor';
 import type { MediaItem } from './types';
 
 type Importer = (files: File[]) => Promise<MediaItem[]>;
 
 /** Loads a stored session into the store. Returns how many clips were left out because their file is gone. */
-export async function restoreInto(store: Store, saved: SavedSession, importer: Importer = (f) => importFiles(store, f)): Promise<number> {
-  const added = await importer(saved.media.map((r) => (r.file instanceof File ? r.file : new File([r.file], r.name, { type: r.type }))));
+export async function restoreInto(session: Pick<EditorSession, 'store' | 'player' | 'ui'>, saved: SavedSession, importer: Importer = (f) => importFiles(session.store, f)): Promise<number> {
+  const { store } = session;
+  // a converted file still carries the converter's name, and the matching below goes by the library's
+  const [added] = await Promise.all([importer(saved.media.map((r) => (r.file instanceof File && r.file.name === r.name ? r.file : new File([r.file], r.name, { type: r.file.type || r.type })))), restoreFonts(saved.fonts)]);
   // match the stored items to the freshly imported ones by name (import order can differ)
   const pool = [...added];
   const map = new Map<string, string>();
@@ -28,6 +32,7 @@ export async function restoreInto(store: Store, saved: SavedSession, importer: I
     return true;
   });
   store.loadProject(project);
+  applyView(session, saved.file.view, map);
   return dropped;
 }
 
@@ -60,11 +65,11 @@ export async function openInEditor(session: EditorSession, file: File, how: 'add
   const { store, player, autosave, ui } = session;
   let missing = 0;
   if (open && how === 'new') {
-    await keepProject(open.stored ?? sessionOf(store)); // first safe, then gone from the timeline
+    await keepProject(open.stored ?? sessionOf(store, viewOf(session))); // first safe, then gone from the timeline
     empty(session);
     autosave.settle();
   } else if (open?.stored) {
-    missing = await restoreInto(store, open.stored);
+    missing = await restoreInto(session, open.stored);
     if (!missing) autosave.settle();
   }
   ui.restoreChecked = true;
@@ -81,17 +86,31 @@ export async function openInEditor(session: EditorSession, file: File, how: 'add
   return missing;
 }
 
-/** Opens a project from the shelf; the one it replaces goes there. */
-export async function openKept(session: EditorSession, id: string): Promise<number> {
-  const { store, autosave, player } = session;
-  const saved = await keptProject(id);
-  if (!saved) throw new Error('not found');
-  if (inUse(store)) await keepProject(sessionOf(store));
+/**
+ * Opens a project in place of the current one, which goes to the shelf first. When the browser will
+ * not store that, `force` decides whether to go ahead without it.
+ */
+export async function openSaved(session: EditorSession, saved: SavedSession, { force, importer }: { force?: () => boolean; importer?: Importer } = {}): Promise<number> {
+  const { store, autosave, ui } = session;
+  // the session of last time may still be waiting for an answer: it is put on the shelf by the auto-saver
+  if (inUse(store)) {
+    try { await keepProject(sessionOf(store, viewOf(session))); } catch (e) { if (!force?.()) throw e; }
+    autosave.settle();
+  }
   empty(session);
-  const missing = await restoreInto(store, saved);
-  player.seek(0);
+  ui.restoreChecked = true;
+  const missing = await restoreInto(session, saved, importer);
   autosave.arm();
   await autosave.flush();
+  return missing;
+}
+
+/** Opens a project from the shelf; the one it replaces goes there. */
+export async function openKept(session: EditorSession, id: string): Promise<number> {
+  const { autosave } = session;
+  const saved = await keptProject(id);
+  if (!saved) throw new Error('not found');
+  const missing = await openSaved(session, saved);
   // it stays on the shelf unless all of it is now in the auto-saved session
   if (!missing && autosave.status.state === 'saved' && !autosave.status.mediaSkipped) await deleteKept(id);
   return missing;
