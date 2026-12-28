@@ -9,6 +9,7 @@ import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPane
 import { ExportDialog } from './ExportDialog';
 import { RecordDialog } from './RecordDialog';
 import { AutoCaptionDialog } from './AutoCaptionDialog';
+import { LyricsDialog } from './LyricsDialog';
 import { TemplatesDialog } from './TemplatesDialog';
 import { KeptProjectsDialog } from './KeptProjectsDialog';
 import { useKeptProjects } from '../hooks/useKeptProjects';
@@ -31,9 +32,13 @@ import { PEAKS_PER_SECOND } from '../engine/media';
 import { reverseMedia, reverseWidth } from '../engine/reverse';
 import { localAt, sourceAt, sourceLength } from '../engine/speed';
 import { buildAudioFx } from '../engine/audiofx';
-import { autosaveEnabled } from '../engine/autosave';
+import { autosaveEnabled, holdFiles, sessionOf, type SavedSession } from '../engine/autosave';
+import { openSaved } from '../engine/handoff';
+import { downloadBlob, packProject, ProjectFileError, projectFileName, readProjectFile } from '../engine/projectfile';
+import { alignLyrics, parseLyrics } from '../engine/lyrics';
+import { viewOf } from '../engine/view';
 import { AutosaveIndicator, RestoreBanner } from './AutosaveUI';
-import type { Clip, ExportResult, MediaItem, ProjectFile, Track } from '../engine/types';
+import type { Clip, ExportResult, MediaItem, Track } from '../engine/types';
 import { cn } from '@/lib/utils';
 import '../editor.css';
 
@@ -92,13 +97,14 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   const phone = usePhoneLayout();
   const [mobileTab, setMobileTab] = useState<MobileTab>('timeline');
   const [recordOpen, setRecordOpen] = useState(false);
-  const [captionsOpen, setCaptionsOpen] = useState(false);
+  const [captionsFor, setCaptionsFor] = useState<{ mediaId?: string } | null>(null);
+  const [lyrics, setLyrics] = useState<{ file?: File } | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(show === 'templates');
   const kept = useKeptProjects();
   const [keptOpen, setKeptOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(show === 'help');
   const [touring, setTouring] = useState(() => tour && !show && !tourSeen());
-  const [projectData, setProjectData] = useState<ProjectFile | null>(null);
+  const [projectData, setProjectData] = useState<SavedSession | null>(null);
   const [libSelected, setLibSelected] = useState<string | null>(null);
   const [dock, setDock] = useState<DockHandle | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -271,6 +277,7 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   }, [store, player]);
   /** Subtitles from an SRT / WebVTT file: a caption track on top, one subtitle-styled text clip per cue. */
   const importCaptions = useCallback(async (file: File) => {
+    if (/\.(lrc|txt)$/i.test(file.name)) { setLyrics({ file }); return null; } // lyrics: they belong to a song
     let cues;
     try { cues = parseCaptions(await file.text()); } catch { cues = []; }
     if (!cues.length) { toast.error(t('cc.importEmpty', { name: file.name })); return null; }
@@ -354,22 +361,28 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
     store.changed('transition'); toast.success(t('trans.applied'));
   }, [store, t]);
 
-  const saveProject = useCallback(() => {
-    const blob = new Blob([JSON.stringify(store.toJSON(), null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = `${(store.project.name || 'project').replace(/[\\/:*?"<>|]+/g, '_')}.veditor.json`;
-    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
-    store.dirty = false; toast.success(t('project.saved'));
-  }, [store, t]);
-  const openProject = useCallback(() => {
-    const input = document.createElement('input'); input.type = 'file'; input.accept = '.json,application/json';
-    input.onchange = async () => {
-      const f = input.files?.[0]; if (!f) return;
-      try { const data = JSON.parse(await f.text()) as ProjectFile; if (data.app !== 'veditor' || !data.project) throw new Error('bad'); setProjectData(data); }
-      catch { toast.error(t('project.loadError')); }
-    };
-    input.click();
-  }, [t]);
+  /** The whole project in one file, media included – or, as .json, the edit alone. */
+  const saveProject = useCallback((kind: 'full' | 'light' = 'full') => {
+    const session = sessionOf(store, viewOf(ctx)), full = kind === 'full';
+    downloadBlob(full ? packProject(session) : new Blob([JSON.stringify(session.file, null, 2)], { type: 'application/json' }), projectFileName(store.project.name, full ? 'veditor' : 'veditor.json'));
+    store.dirty = false;
+    toast.success(full ? t('project.savedFull', { n: session.media.length }) : t('project.saved'));
+  }, [store, ctx, t]);
+  const loadSaved = useCallback(async (saved: SavedSession) => {
+    const busy = toast.loading(t('project.opening'));
+    try {
+      const missing = await openSaved(ctx, { ...saved, media: await holdFiles(saved.media), fonts: await holdFiles(saved.fonts ?? []) }, { force: () => window.confirm(t('project.noRoom')) });
+      setProjectData(null);
+      toast.success(t('project.loaded', { n: store.project.clips.length }));
+      if (missing) toast.error(t('project.missingDropped', { n: missing }));
+    } catch (e) { console.error('[veditor] project not opened', e); toast.error(t('project.loadError')); } finally { toast.dismiss(busy); }
+  }, [ctx, store, t]);
+  const openProjectFile = useCallback(async (f: File) => {
+    try {
+      const { session, packed } = await readProjectFile(f);
+      if (packed || !session.file.media?.length) await loadSaved(session); else setProjectData(session);
+    } catch (e) { toast.error(t(e instanceof ProjectFileError && e.reason === 'incomplete' ? 'project.incomplete' : 'project.loadError')); }
+  }, [loadSaved, t]);
 
   const onRecorded = useCallback(async (file: File, { startPos, addToTimeline }: { startPos: number; addToTimeline: boolean }) => {
     const added = await importFiles([file]); if (!added.length) return;
@@ -497,12 +510,16 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
     return () => window.removeEventListener('pointerdown', down, true);
   }, [store]);
 
+  // the file in the import player is part of where the user was
+  useEffect(() => { ctx.ui.source = libSelected; }, [ctx, libSelected]);
+  useEffect(() => store.on('source', (id: string) => setLibSelected(id)), [store]);
+
   // ---------- project load: reset view ----------
   useEffect(() => store.on('change', (ev?: { reason?: string }) => { if (ev?.reason === 'load') { player.render(player.currentTime); timelineRef.current?.zoomFit(); } }), [store, player]);
 
   // ---------- debug / test handle ----------
   useEffect(() => {
-    (window as any).veditor = { audioFx: { build: buildAudioFx }, speed: { sourceAt, localAt }, templates: { TEMPLATES, buildTemplate }, captioning: { recogniser, splitAtPauses, wordsToLines }, detectBeats, freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
+    (window as any).veditor = { audioFx: { build: buildAudioFx }, speed: { sourceAt, localAt }, templates: { TEMPLATES, buildTemplate }, captioning: { recogniser, splitAtPauses, wordsToLines, parseLyrics, alignLyrics }, detectBeats, freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, timeline: timelineRef, get tl() { return timelineRef.current; }, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, uid, importFiles, supportedFormats, ffmpeg: { loadFFmpeg, runFFmpeg, transcodeToPlayable }, server: { probeServer, transcodeOnServer, setServerToken, resetServerProbe, chooseFormat, playableFormats }, diagnostics: () => logDiagnostics(CODEC_CORE_URL), rawDiagnostics: () => diagnostics(CODEC_CORE_URL) };
     log('debug handle ready – window.veditor (diagnostics(), store, player, importFiles …)');
     return () => { delete (window as any).veditor; };
   }, [freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
@@ -542,7 +559,7 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
     return () => { off(); window.removeEventListener('pointerdown', down, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); };
   }, [phone, dock, store]);
 
-  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, autoCaptions: () => setCaptionsOpen(true), lift: () => liftExtract(false), extract: () => liftExtract(true), addSticker, freeze: () => void freezeFrame(), reverse: () => void reverseSelected(), beats: () => void markBeats() };
+  const actions = { split: splitSelected, duplicate: duplicateSelected, detachAudio: detachAudioSelected, deleteSelected, crossfade: crossfadeSelected, addText: () => addTextClip(), addMagnifier: () => addMagnifierClip(), rippleDelete: rippleDeleteSelected, closeGap, addMarker, importCaptions, autoCaptions: () => setCaptionsFor({}), lyrics: () => setLyrics({}), lift: () => liftExtract(false), extract: () => liftExtract(true), addSticker, freeze: () => void freezeFrame(), reverse: () => void reverseSelected(), beats: () => void markBeats() };
 
   // Every panel is a dockable panel: it can be dragged to another edge, stacked into tabs, resized,
   // closed and reopened. The arrangement is remembered, and the top bar can put it back.
@@ -550,7 +567,7 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
     library: {
       selectedId: libSelected, onSelect: setLibSelected,
       onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); },
-      onRecord: () => setRecordOpen(true),
+      onRecord: () => setRecordOpen(true), onCaptions: (id) => setCaptionsFor({ mediaId: id }),
       onDragStart: (m) => timelineRef.current?.setDraggingMediaKind(m.kind),
       onRemove: removeMedia,
     },
@@ -577,7 +594,7 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={openProject} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
+      <TopBar embedded={embedded} onExport={() => setExportOpen(true)} onSave={saveProject} onOpen={(f) => void openProjectFile(f)} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
       <RestoreBanner />
       {phone
         ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
@@ -587,9 +604,10 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
       {keptOpen && <KeptProjectsDialog projects={kept} onClose={() => setKeptOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} onTour={() => { setHelpOpen(false); setTouring(true); }} />}
       {touring && <Tour onClose={() => setTouring(false)} onTab={setMobileTab} />}
-      {captionsOpen && <AutoCaptionDialog open onOpenChange={setCaptionsOpen} />}
+      {captionsFor && <AutoCaptionDialog mediaId={captionsFor.mediaId} onOpenChange={(o) => { if (!o) setCaptionsFor(null); }} addToTimeline={(id) => addMediaToTimeline(id, { time: 0, quiet: true })} />}
+      {lyrics && <LyricsDialog file={lyrics.file} onOpenChange={(o) => { if (!o) setLyrics(null); }} addToTimeline={(id) => addMediaToTimeline(id, { time: 0, quiet: true })} />}
       <RecordDialog open={recordOpen} onOpenChange={setRecordOpen} onRecorded={onRecorded} />
-      <OpenProjectDialog data={projectData} onOpenChange={(o) => { if (!o) setProjectData(null); }} />
+      {projectData && <OpenProjectDialog data={projectData} onLoad={loadSaved} onOpenChange={(o) => { if (!o) setProjectData(null); }} />}
     </div>
   );
 }

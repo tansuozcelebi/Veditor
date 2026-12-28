@@ -32,6 +32,7 @@ export const isWebFont = (family: string) => family in WEB_FONTS;
 
 const requested = new Map<string, Promise<boolean>>();
 const custom: string[] = [];
+const files = new Map<string, File>();
 const listeners = new Set<() => void>();
 const notify = () => { for (const l of listeners) l(); };
 
@@ -79,15 +80,28 @@ export async function ensureFonts(families: Iterable<string>, timeoutMs = 4000):
   await Promise.race([all, new Promise((r) => setTimeout(r, timeoutMs))]);
 }
 
+/** The files behind the custom fonts among these families, to store with a project. */
+export function fontFilesFor(families: Iterable<string>): { family: string; file: File }[] {
+  return [...new Set(families)].flatMap((family) => { const file = files.get(family); return file ? [{ family, file }] : []; });
+}
+async function addFace(family: string, file: File) {
+  const face = new FontFace(family, await file.arrayBuffer());
+  await face.load();
+  document.fonts.add(face);
+  if (!custom.includes(family)) custom.push(family);
+  files.set(family, file);
+  notify();
+}
+/** Brings back a project's own fonts under the names its texts use. One that will not load is left out. */
+export async function restoreFonts(list: { family: string; file: File }[] = []) {
+  await Promise.all(list.filter((f) => !files.has(f.family)).map((f) => addFace(f.family, f.file).catch((e) => console.warn('font not restored', f.family, e))));
+}
+
 /** Registers a font file for this session and returns the family name to use for it. */
 export async function registerFontFile(file: File): Promise<string> {
   const base = file.name.replace(/\.(ttf|otf|woff2?|ttc)$/i, '').replace(/[^\w\s-]+/g, ' ').trim() || 'Custom Font';
   let family = base, n = 2;
   while (FONT_FAMILIES.includes(family) || (custom.includes(family) && n < 100)) family = `${base} ${n++}`;
-  const face = new FontFace(family, await file.arrayBuffer());
-  await face.load();
-  document.fonts.add(face);
-  if (!custom.includes(family)) custom.push(family);
-  notify();
+  await addFace(family, file);
   return family;
 }

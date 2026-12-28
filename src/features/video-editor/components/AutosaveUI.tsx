@@ -15,7 +15,8 @@ const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digi
  * starts once that question is answered, or as soon as the user starts on something new.
  */
 export function RestoreBanner() {
-  const { store, autosave, ui } = useEditor();
+  const session = useEditor();
+  const { store, autosave, ui } = session;
   const { t } = useI18n();
   const importFiles = useImportFiles();
   const [saved, setSaved] = useState<SavedSession | null>(null);
@@ -47,7 +48,7 @@ export function RestoreBanner() {
     setBusy(true);
     restoring.current = true;
     try {
-      const dropped = await restoreInto(store, saved, importFiles);
+      const dropped = await restoreInto(session, saved, importFiles);
       if (!dropped) autosave.settle(); // with files missing, the stored session is put on the shelf as it was
       toast.success(t('autosave.restored', { n: store.project.clips.length }));
       if (dropped) toast.error(t('project.missingDropped', { n: dropped }));

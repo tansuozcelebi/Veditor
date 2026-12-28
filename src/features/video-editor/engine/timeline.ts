@@ -95,6 +95,13 @@ export class Timeline {
     this.render();
     this.hooks.onZoom && this.hooks.onZoom(this.zoomSliderValue());
   }
+  /** Zoom and scroll as they were left. */
+  setView(pps: number, scrollLeft: number) {
+    this.pps = clamp(pps, PPS_MIN, PPS_MAX);
+    this.render();
+    this.els.body.scrollLeft = scrollLeft;
+    this.hooks.onZoom?.(this.zoomSliderValue());
+  }
   zoomFit() {
     const dur = this.store.projectDuration() || 10;
     this.pps = clamp((this.els.body.clientWidth - this.headerW() - 60) / dur, PPS_MIN, PPS_MAX);

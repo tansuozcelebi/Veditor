@@ -3,6 +3,8 @@ import { Store } from '../engine/state';
 import { Player } from '../engine/player';
 import { Exporter } from '../engine/exporter';
 import { Autosaver } from '../engine/autosave';
+import { viewOf } from '../engine/view';
+import type { Timeline } from '../engine/timeline';
 import { getLang, onLangChange, setLang, t, type Lang } from '../engine/i18n';
 
 export interface EditorContextValue {
@@ -14,7 +16,7 @@ export interface EditorContextValue {
   canvas: HTMLCanvasElement;
   host: HTMLElement;
   /** Non-project UI state that should survive an unmount (e.g. leaving the editor's route). */
-  ui: { timelinePps: number | null; timelineScrollLeft: number; restoreChecked: boolean };
+  ui: { timelinePps: number | null; timelineScrollLeft: number; restoreChecked: boolean; /** The timeline while it is on screen. */ timeline: Timeline | null; /** The file in the import player. */ source: string | null };
 }
 
 /**
@@ -33,8 +35,9 @@ export function createEditorSession(): EditorSession {
   host.setAttribute('aria-hidden', 'true');
   const player = new Player(store, canvas, host);
   const exporter = new Exporter(player, store);
-  const autosave = new Autosaver(store);
-  return { store, player, exporter, autosave, canvas, host, ui: { timelinePps: null, timelineScrollLeft: 0, restoreChecked: false } };
+  const ui: EditorSession['ui'] = { timelinePps: null, timelineScrollLeft: 0, restoreChecked: false, timeline: null, source: null };
+  const autosave = new Autosaver(store, () => viewOf({ store, player, ui }));
+  return { store, player, exporter, autosave, canvas, host, ui };
 }
 
 let defaultSession: EditorSession | null = null;

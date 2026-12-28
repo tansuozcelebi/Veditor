@@ -1581,6 +1581,8 @@ try {
       // a separate read afterwards could find it already gone
       const running = await tv2.waitForFunction(() => document.getElementById('scanProgress')?.textContent.replace(/\s+/g, ' ').trim() || null, null, { timeout: 15000, polling: 'raf' }).then((h) => h.jsonValue());
       await tv2.waitForSelector('#channelCount', { timeout: 120000 });
+      // the results are written a moment after the last channel answers; how long depends on the machine
+      await tv2.waitForFunction(() => Object.keys(JSON.parse(localStorage.getItem('veditor.iptv.failed') || '{}')).length >= 2, null, { timeout: 15000 }).catch(() => null);
       await tv2.waitForTimeout(600);
       const swept = await tv2.evaluate(() => ({
         count: document.getElementById('channelCount').textContent,

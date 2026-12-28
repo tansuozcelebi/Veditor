@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, ArrowUpFromLine, BookmarkPlus, Captions, Copy, FoldHorizontal, ListX, Music, SquareArrowOutUpLeft, Redo2, Scissors, Search, Smile, Snowflake, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
+import { AudioLines, ArrowUpFromLine, BookmarkPlus, Captions, MicVocal, Copy, FoldHorizontal, ListX, Music, SquareArrowOutUpLeft, Redo2, Scissors, Search, Smile, Snowflake, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -12,7 +12,7 @@ import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
 
 export interface TimelineActions {
   split: () => void; deleteSelected: () => void; duplicate: () => void; detachAudio: () => void; crossfade: () => void; addText: () => void; addMagnifier: () => void;
-  rippleDelete: () => void; closeGap: () => void; addMarker: () => void; autoCaptions: () => void; importCaptions: (file: File) => unknown;
+  rippleDelete: () => void; closeGap: () => void; addMarker: () => void; autoCaptions: () => void; lyrics: () => void; importCaptions: (file: File) => unknown;
   lift: () => void; extract: () => void; addSticker: (emoji: string) => unknown; freeze: () => void;
   addTrack: (kind: 'video' | 'audio') => void; onDropMedia: (mediaId: string, trackId: string, time: number) => void; onDropFiles: (files: File[], trackId: string, time: number) => void;
   revealMedia: (mediaId: string) => void;
@@ -43,14 +43,14 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
       body: refs.body.current!, rulerWrap: refs.rulerWrap.current!, ruler: refs.ruler.current!, headers: refs.headers.current!,
       lanes: refs.lanes.current!, lanesInner: refs.lanesInner.current!, playhead: refs.playhead.current!,
     }, hooks);
-    timelineRef.current = tl;
+    timelineRef.current = tl; ui.timeline = tl;
     // restore the zoom / scroll position from the previous mount of this session
     if (ui.timelinePps) { tl.pps = ui.timelinePps; tl.render(); }
     if (ui.timelineScrollLeft) refs.body.current!.scrollLeft = ui.timelineScrollLeft;
     setZoom(tl.zoomSliderValue());
     return () => {
       ui.timelinePps = tl.pps; ui.timelineScrollLeft = refs.body.current?.scrollLeft ?? 0;
-      tl.destroy(); timelineRef.current = null;
+      tl.destroy(); timelineRef.current = null; ui.timeline = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, player]);
@@ -89,7 +89,7 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
           <Button id="btnAddText" variant="outline" size="xs" title={t('text.addHint')} onClick={actions.addText}><Type /> <span className="max-[900px]:hidden">{t('text.add')}</span></Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button id="btnAddSticker" variant="outline" size="xs" title={t('sticker.hint')}><Smile /> <span className="max-[1800px]:hidden">{t('sticker.add')}</span></Button></DropdownMenuTrigger>
-            <DropdownMenuContent id="stickerMenu" className="w-72">
+            <DropdownMenuContent id="stickerMenu" className="dark bg-popover text-popover-foreground w-72">
               {STICKERS.map((g) => (
                 <div key={g.key}>
                   <DropdownMenuLabel className="text-muted-foreground py-1 text-xs">{t('sticker.' + g.key)}</DropdownMenuLabel>
@@ -104,8 +104,9 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
           <Button id="btnAddMagnifier" variant="outline" size="xs" title={t('mag.addHint')} onClick={actions.addMagnifier}><Search /> <span className="max-[900px]:hidden">{t('mag.add')}</span></Button>
           <Button id="btnAddMarker" variant="outline" size="xs" title={t('marker.addHint')} onClick={actions.addMarker}><BookmarkPlus /> <span className="max-[1800px]:hidden">{t('marker.add')}</span></Button>
           <Button id="btnAutoCaptions" variant="outline" size="xs" title={t('autocc.hint')} onClick={actions.autoCaptions}><AudioLines /> <span className="max-[1800px]:hidden">{t('autocc.add')}</span></Button>
+          <Button id="btnLyrics" variant="outline" size="xs" title={t('lyrics.hint')} onClick={actions.lyrics}><MicVocal /> <span className="max-[1800px]:hidden">{t('lyrics.add')}</span></Button>
           <Button id="btnImportCaptions" variant="outline" size="xs" title={t('cc.importHint')} onClick={() => ccRef.current?.click()}><Captions /> <span className="max-[1800px]:hidden">{t('cc.import')}</span></Button>
-          <input ref={ccRef} id="captionFileInput" type="file" hidden accept=".srt,.vtt,text/vtt,application/x-subrip" onChange={(e) => { const f = e.target.files?.[0]; if (f) void actions.importCaptions(f); e.target.value = ''; }} />
+          <input ref={ccRef} id="captionFileInput" type="file" hidden accept=".srt,.vtt,.lrc,.txt,text/vtt,text/plain,application/x-subrip" onChange={(e) => { const f = e.target.files?.[0]; if (f) void actions.importCaptions(f); e.target.value = ''; }} />
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Label className="text-muted-foreground gap-1.5 text-xs"><Switch id="snapToggle" checked={snap} onCheckedChange={setSnap} /> <span className="max-[900px]:hidden">{t('timeline.snap')}</span></Label>
@@ -136,7 +137,7 @@ export function TimelinePanel({ actions, timelineRef }: { actions: TimelineActio
         </ContextMenuTrigger>
         {(
           <ContextMenuContent
-            id="contextMenu" className="w-56"
+            id="contextMenu" className="dark bg-popover text-popover-foreground w-56"
             // On Linux/macOS the browser fires `contextmenu` on mouse-down; the following mouse-up would land on the
             // item under the pointer when the menu had to shift to stay on screen and select it. Ignore that first release.
             onPointerUpCapture={(e) => { if (performance.now() - menuOpenedAt.current < 300) { e.preventDefault(); e.stopPropagation(); } }}

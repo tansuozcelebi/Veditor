@@ -244,6 +244,15 @@ export class Store extends Emitter {
     if (!silent) this.changed('addClip');
     return clip;
   }
+  /** Moves every text on a track earlier or later together; the first stops at the start of the timeline. */
+  shiftTexts(trackId: string, by: number) {
+    const texts = this.clipsOnTrack(trackId).filter((c) => c.kind === 'text');
+    const d = Math.max(by, -Math.min(...texts.map((c) => c.start)));
+    if (!texts.length || !d) return;
+    this.pushHistory();
+    for (const c of texts) c.start += d;
+    this.changed('shiftTexts');
+  }
   removeClips(ids: string[], { silent = false }: { silent?: boolean } = {}) {
     const set = new Set(ids);
     if (!set.size) return;

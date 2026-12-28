@@ -156,7 +156,14 @@ export interface MediaItem {
 
 export interface MediaSummary { id: string; name: string; kind: MediaKind; duration: number; width: number; height: number; size: number; type: string }
 
-export interface ProjectFile { app: 'veditor'; version: number; project: Project; media: MediaSummary[] }
+export interface Marks { in: number | null; out: number | null }
+/** Where the user was in the project: not part of the film, but part of carrying on. */
+export interface ViewState {
+  time: number; /** Timeline zoom (pixels per second) and scroll. */ pps: number | null; scrollLeft: number;
+  clipIds: string[]; trackId: string | null; /** The file in the import player. */ source: string | null;
+  programMarks: Marks; sourceMarks: [mediaId: string, marks: Marks][];
+}
+export interface ProjectFile { app: 'veditor'; version: number; project: Project; media: MediaSummary[]; view?: ViewState }
 
 export interface ExportFormat { mime: string; label: string; ext: string; video: boolean }
 export interface ExportOptions { format: ExportFormat; fps: number; videoBitrate?: number; audioBitrate?: number; muteMonitor?: boolean }

@@ -108,7 +108,7 @@ export function LayoutMenu({ dock }: { dock: DockHandle | null }) {
       <DropdownMenuTrigger asChild>
         <Button id="btnLayout" variant="ghost" size="sm" disabled={!dock} title={t('layout.hint')}><LayoutDashboard /> {t('layout.title')}</Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent id="layoutMenu" align="end" className="w-60">
+      <DropdownMenuContent id="layoutMenu" align="end" className="dark bg-popover text-popover-foreground w-60">
         <DropdownMenuLabel className="text-muted-foreground">{t('layout.panels')}</DropdownMenuLabel>
         {(Object.keys(PANEL_TITLE) as PanelId[]).map((id) => (
           <DropdownMenuCheckboxItem

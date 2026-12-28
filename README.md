@@ -52,6 +52,7 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | **Ritim işaretleme** | Klibin sesindeki vuruşları bulup zaman çizelgesine işaretçi koyar; klipler işaretçilere yapışır. |
 | **Altyazı (SRT / WebVTT)** | "Altyazı" düğmesiyle SRT veya VTT dosyası yeni bir altyazı kanalına (her satır bir yazı klibi, altyazı biçiminde) aktarılır; bir kanalın yazı klipleri Özellikler panelinden SRT veya WebVTT olarak dışa aktarılır. Dışa aktarılan videoya yakılmış olarak çıkar. |
 | **Otomatik altyazı** | "Oto. altyazı" düğmesi konuşmayı yazıya döker (21 dil) ve kelime zamanlı altyazı olarak ekler: karaoke, sosyal veya klasik görünüm. Whisper modeli (41 / 77 / 249 MB) ilk kullanımda indirilir ve WebAssembly ile tarayıcıda çalışır; ses cihazdan çıkmaz. Türkçe için "büyük" model önerilir; özel adlar elle düzeltme isteyebilir. |
+| **Şarkı sözü** | Yapıştırılan ya da dosyadan (LRC, TXT, SRT, VTT) alınan sözler şarkıyla eşlenir: dosyadaki zamanlarla, tanınan kelimelerle hizalanarak otomatik veya şarkı çalarken dokunarak. Altyazı kanalının tamamı ±0,1 / ±0,5 sn kaydırılabilir. Otomatik altyazı gibi, yalnızca kitaplıkta duran bir mp3 ile de çalışır. |
 | **50 şablon** | Sosyal medya, iş, kutlama, gezi ve eğitim için hazır kurgular (9:16, 1:1, 4:5, 16:9, 21:9). Fotoğraf ve videolar kareleri sırayla doldurur, yazılar ve müzik değiştirilir, canlı önizlenir; sonuç tek Geri Al adımıyla eklenen normal bir projedir. |
 | **Öğretici ve Yardım** | İlk açılışta 9 adımlık tur (Geç, Esc, noktalarla atlama); **Yardım** düğmesinde rehber, kısayollar, Hakkında ve turu yeniden başlatma. |
 | **Dışa aktarma** | WebM (VP9/VP8 + Opus) ya da tarayıcı destekliyorsa MP4 (H.264 + AAC); yalnızca ses (Opus / AAC). Çözünürlük (1080p, 720p, 4K, dikey, kare, özel), kare hızı, bit hızı, ilerleme çubuğu, önizleme ve indirme. WebM çıktısına süre bilgisi otomatik eklenir. |
@@ -61,7 +62,7 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | **Dünya görünümü** | `/player` açılışında three.js ile çizilen dünya: gerçek güneş konumuna göre gece/gündüz, bulut, atmosfer. TV (kırmızı) ve radyo (yeşil) kanalları ülkelerinde birer nokta; fare / parmak ile döndürülür, seçilen kanal açılır, açılmayan kaldırılır. |
 | **Kayıt güvenliği** | Biten her kayıt tarayıcıda saklanır (**Kayıtlarım**). "Editörde aç" dolu bir projede sorar: sonuna ekle ya da projeyi saklayıp yeni projede aç (**Kayıtlı projeler**). |
 | **Mobil** | 900 px altındaki ekranlarda önizleme üstte, Zaman Çizelgesi / Özellikler / Medya / Kaynak Oynatıcı sekmeler hâlinde; menü alt çubuğa iner, düğmeler simgeye küçülür. |
-| **Proje** | Proje ayarları (çözünürlük, FPS, arka plan), proje dosyasını JSON olarak kaydetme / açma (medya dosyaları yeniden eşleştirilir), TR / EN arayüz. |
+| **Proje** | Proje ayarları (çözünürlük, FPS, arka plan), projeyi medyası ve yazı tipleriyle tek `.veditor` dosyasına kaydetme (başka cihazda oynatma kafası, yakınlaştırma, seçim ve işaretlere kadar kaldığı yerden açılır) ya da yalnızca düzenlemeyi `.json` olarak kaydetme, TR / EN arayüz. |
 
 ## Çalıştırma
 
@@ -222,6 +223,9 @@ src/features/video-editor/         ▶ ÖZELLİK MODÜLÜ (host uygulamaya kopya
   engine/textanim.ts               Yazı animasyonları, stiller ve çıkartmalar
   engine/beats.ts                  Vuruş bulma
   engine/captions.ts               SRT / WebVTT okuma ve yazma
+  engine/lyrics.ts                 Şarkı sözü: LRC okuma, duyulan kelimelerle hizalama
+  engine/projectfile.ts            .veditor dosyası: proje, medya ve yazı tipleri bir arada
+  engine/view.ts                   Oynatma kafası, yakınlaştırma, seçim ve işaretler
   engine/timeline.ts               Zaman çizelgesi DOM motoru (cetvel, sürükleme/kırpma/yapışma) – React ref ile sarılır
   engine/exporter.ts               MediaRecorder tabanlı dışa aktarma
   engine/webm-fix.ts               WebM çıktısına Duration alanı ekleyen EBML yamalayıcı
@@ -528,7 +532,7 @@ türlerini ayarlar; hedef klasör bu uygulamaya ayrılmış olmalıdır.
 
 - Dışa aktarma gerçek zamanlıdır (MediaRecorder); arka plandaki sekmelerde kare üretimi durur.
 - MP4 çıktısı yalnızca tarayıcı `MediaRecorder` ile `video/mp4` destekliyorsa listelenir (Chrome 126+ birçok platformda destekler).
-- Proje dosyası medya içermez; açarken dosyalar ada göre yeniden eşleştirilir.
+- Tarayıcı, seçilen bir dosyanın bilgisayardaki tam yolunu sayfaya vermez. Bu yüzden `.veditor` dosyası medyanın kendisini taşır; `.json` dosyası ise medyayı kitaplıkta ve tarayıcı deposunda ad ve boyutla arar, bulamadığını sorar.
 - Hız değiştirme (yavaş/hızlı çekim) bu sürümde yoktur.
 
 ## Teşekkür: dünya görünümü

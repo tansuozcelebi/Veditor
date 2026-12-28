@@ -11,4 +11,5 @@ export const chromium = {
     browser.newPage = async (o) => { const c = await browser.newContext(o); const p = await c.newPage(); p.once('close', () => void c.close().catch(() => {})); return p; };
     return browser;
   },
+  async launchPersistentContext(dir, options) { const c = await real.launchPersistentContext(dir, options); await c.addInitScript(seen); return c; },
 };
