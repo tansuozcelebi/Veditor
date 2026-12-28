@@ -1491,9 +1491,9 @@ try {
       await phone.waitForSelector('#filterBar[data-open="true"] select', { timeout: 10000 });
       await phone.selectOption('#filterLanguage', 'deu');
       await phone.waitForTimeout(300);
+      await phone.click('#btnFilters');                      // an accordion: the filters close, the list opens
+      await phone.waitForTimeout(500);
       const filtered = await phone.evaluate(() => [...document.querySelectorAll('.channel-row')].map((r) => r.querySelector('span').textContent));
-      await phone.click('#btnFilters');
-      await phone.waitForTimeout(300);
       const folded = await phone.evaluate(() => ({ selects: document.querySelectorAll('#filterBar select').length, list: Math.round(document.getElementById('channelScroller').getBoundingClientRect().height) }));
       check('the menu button opens the filters on a phone and folds them away again',
         // the app menu is a bar along the bottom on a phone, so the list shares the height with it

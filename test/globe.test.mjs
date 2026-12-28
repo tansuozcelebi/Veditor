@@ -260,6 +260,54 @@ try {
   await ctx.close();
 } catch (e) { check('phone', false, String(e).slice(0, 400)); }
 
+// ---------- a phone: the menu as an accordion, channels in full screen ----------
+for (const iphone of [false, true]) try {
+  const { ctx, page } = await open({ ...devices[iphone ? 'iPhone 14' : 'Pixel 7'], defaultBrowserType: undefined, ...(iphone && { reducedMotion: 'no-preference' }) });
+  // the iPhone has full screen for a bare <video> only
+  if (iphone) await ctx.addInitScript(() => { delete Element.prototype.requestFullscreen; });
+  await page.goto(tvRadio); await rows(page); await page.waitForSelector('#globe[data-ready=true]', { timeout: 60000 });
+  const look = () => page.evaluate(() => { const h = (id) => Math.round(document.getElementById(id)?.getBoundingClientRect().height ?? 0), r = document.getElementById('playerStage').getBoundingClientRect(); return { stage: h('playerStage'), list: h('channelScroller'), drawer: h('filterBar'), selects: document.querySelectorAll('#filterBar select').length, search: !!document.getElementById('channelSearch'), full: document.getElementById('playerStage').dataset.full, covers: r.x === 0 && r.y === 0 && Math.round(r.width) === innerWidth && Math.round(r.height) === innerHeight, over: document.documentElement.scrollWidth - innerWidth, title: document.getElementById('playerTitle').textContent }; });
+  if (!iphone) {
+    const start = await look();
+    await page.tap('#btnFilters'); await page.waitForTimeout(200); const filters = await look();
+    await page.screenshot({ path: join(out, 'phone-filters.png') });
+    await page.tap('#btnChannels'); await page.waitForTimeout(200); const list = await look();
+    await page.tap('#btnChannels'); await page.waitForTimeout(200); const none = await look();
+    await page.tap('#btnMenu'); await page.waitForTimeout(200); const folded = await look();
+    await page.screenshot({ path: join(out, 'phone-folded.png') });
+    await page.reload(); await page.waitForSelector('#btnMenu'); await page.waitForTimeout(500); const kept = await look();
+    await page.tap('#btnMenu'); await page.waitForTimeout(200); const again = await look();
+    check('phone: filters and channels are an accordion, and folding the menu gives its room to the globe',
+      start.list > 200 && filters.selects === 5 && !filters.list && filters.stage === start.stage && list.list === start.list && !list.selects
+        && !none.list && none.stage > start.stage + 150 && !folded.search && folded.stage > none.stage && kept.stage === folded.stage && again.list > 200
+        && [start, filters, folded].every((x) => x.over <= 0), JSON.stringify({ start, filters, none, folded, kept, again }));
+  }
+  await page.tap('.channel-row[data-index="0"]');
+  await status(page, 'playing'); await page.waitForTimeout(500);
+  const first = await look();
+  await page.screenshot({ path: join(out, `phone-full-${iphone ? 'iphone' : 'android'}.png`) });
+  await page.tap('#btnFullNext');
+  await page.waitForFunction(() => document.getElementById('playerTitle').textContent === 'Haber 1 yedek'); await status(page, 'playing');
+  const next = await look();
+  // the buttons go away by themselves; a tap brings them back without pausing
+  await page.waitForSelector('#fullControls[data-visible=false]', { timeout: 8000 });
+  await page.touchscreen.tap(200, 250); await page.waitForTimeout(200);
+  const woke = await page.evaluate(() => ({ shown: document.getElementById('fullControls').dataset.visible, paused: document.getElementById('playerVideo').paused }));
+  await page.tap('#btnFullPrev');
+  await page.waitForFunction(() => document.getElementById('playerTitle').textContent === 'Haber 1'); const prev = await look();
+  await page.tap('#btnFullExit'); await page.waitForTimeout(500);
+  const left = await look();
+  check(`phone${iphone ? ' without element full screen' : ''}: a picked channel opens in full screen, where previous and next work`,
+    first.full === 'true' && first.covers && next.full === 'true' && next.covers && prev.full === 'true' && woke.shown === 'true' && !woke.paused && left.full === 'false' && left.stage < 400,
+    JSON.stringify({ first, next, woke, prev, left }));
+  if (!iphone) {
+    await page.tap('#btnFilters'); await page.tap('#openFull'); await page.tap('#btnFilters'); await page.waitForTimeout(200);
+    await page.tap('.channel-row[data-index="1"]'); await page.waitForTimeout(600);
+    check('phone: opening in full screen can be turned off', (await look()).full === 'false');
+  }
+  await ctx.close();
+} catch (e) { check(`phone menu and full screen${iphone ? ' (iPhone)' : ''}`, false, String(e).slice(0, 400)); }
+
 check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 400));
 await browser.close(); server.close();
 console.log(failures ? `\n${failures} failed` : '\nall passed');

@@ -117,10 +117,11 @@ yetişkin işareti, logo) verir. İkisi `tvg-id` üzerinden eşleştirilir.
   editörüne medya olarak eklenir.
 - **Kendi listeniz:** `/player?playlist=<m3u adresi>&api=<iptv-org api adresi>` ile başka bir liste
   yüklenebilir (`&radio=<radio-browser adresi>` radyoları da ekler; `api` boş bırakılırsa yalnızca listenin kendi grupları kullanılır).
-- **Telefonda:** oynatıcı üstte 16:9 bir şerit olur, kalan yüksekliğin tamamını kanal listesi alır.
-  Arama kutusu her zaman görünür; grup/kategori/ülke/dil filtreleri ile sıralama başlıktaki
-  **☰ menü düğmesinin** altına katlanır (açıkken de liste altta kaydırılabilir kalır). Katlanmış
-  hâldeyken etkin bir filtre varsa düğmede kırmızı bir nokta belirir.
+- **Telefonda:** menü akordiyondur: **Filtreler** ve **Kanallar** bölümlerinden biri açılınca diğeri
+  kapanır, **Canlı TV** başlığı menünün tamamını katlar ve yerini dünya / video doldurur. Seçilen kanal
+  tam ekran açılır (Filtreler > "Kanalı tam ekran aç" ile kapatılabilir).
+- **Tam ekran:** önceki / sonraki kanal, dünya, ses ve çıkış düğmeleri ekrandadır; birkaç saniye sonra
+  gizlenir, dokununca geri gelir. Yalnızca `<video>` için tam ekran veren iPhone'da oynatıcı sayfayı kaplar.
 
 Liste birkaç MB'tır; ilk yüklemeden sonra IndexedDB'de 12 saat saklanır, sağ üstteki yenile
 düğmesiyle tazelenir.

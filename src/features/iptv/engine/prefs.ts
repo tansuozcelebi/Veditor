@@ -26,6 +26,9 @@ export interface ViewSettings {
   /** Width of the channel panel on a wide screen, in pixels. */
   panelWidth: number;
   filtersOpen: boolean;
+  /** On a phone: whether the channel menu is unfolded at all, and whether a channel that is picked opens in full screen. */
+  menuOpen: boolean;
+  openFull: boolean;
   volume: number;
   muted: boolean;
   /** Tries the channels of a country chosen on the globe, so that the dead ones disappear. */
@@ -35,7 +38,7 @@ export interface ViewSettings {
 const FILTERS = { sort: 'name', hideNsfw: true, onlyFavorites: false, hideUnplayable: true, group: '', category: '', country: '', language: '', search: '', kind: 'all' } satisfies Partial<ViewSettings>;
 export const PANEL_WIDTH = { min: 300, normal: 360, max: 760 };
 export const DEFAULT_SETTINGS: ViewSettings = {
-  ...FILTERS, layout: 'list', cardSize: 'm', columns: 0, cardInfo: true, panelWidth: PANEL_WIDTH.normal, filtersOpen: true, volume: 1, muted: false, autoCheck: true,
+  ...FILTERS, layout: 'list', cardSize: 'm', columns: 0, cardInfo: true, panelWidth: PANEL_WIDTH.normal, filtersOpen: true, menuOpen: true, openFull: true, volume: 1, muted: false, autoCheck: true,
 };
 
 /** Why a channel did not play – one of the player's error kinds. */

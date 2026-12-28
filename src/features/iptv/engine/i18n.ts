@@ -103,6 +103,11 @@ const dict: Record<'tr' | 'en', Record<string, string>> = {
     'recs.confirm': '“{name}” kalıcı olarak silinsin mi?',
     'recs.failed': 'Kayıt tarayıcıda saklanamadı; kaybetmemek için hemen indirin. ({e})',
     'recs.kept': 'Kayıt durduruldu ve “Kayıtlarım”a eklendi',
+    'filter.title': 'Filtreler',
+    'menu.open': 'Kanal menüsünü aç',
+    'menu.close': 'Kanal menüsünü kapat',
+    'full.exit': 'Tam ekrandan çık',
+    'full.onPick': 'Kanalı tam ekran aç',
   },
   en: {
     'title': 'Live TV',
@@ -202,6 +207,11 @@ const dict: Record<'tr' | 'en', Record<string, string>> = {
     'recs.confirm': 'Delete “{name}” for good?',
     'recs.failed': 'The recording could not be kept in the browser; download it now so it is not lost. ({e})',
     'recs.kept': 'Recording stopped and kept under “My recordings”',
+    'filter.title': 'Filters',
+    'menu.open': 'Open the channel menu',
+    'menu.close': 'Close the channel menu',
+    'full.exit': 'Leave full screen',
+    'full.onPick': 'Open channels in full screen',
   },
 };
 

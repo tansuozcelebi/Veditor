@@ -116,3 +116,10 @@ export function dropIn(el: Element | null) {
   if (!el || reducedMotion()) return;
   gsap.from(el, { y: -12, autoAlpha: 0, duration: 0.4, ease: 'back.out(1.8)', clearProps: 'all' });
 }
+
+/** An accordion section opening: its content is uncovered from the top down. */
+export function unfold(el: HTMLElement | null) {
+  if (!el || reducedMotion()) return;
+  gsap.killTweensOf(el);
+  gsap.fromTo(el, { clipPath: 'inset(0 0 100% 0)', opacity: 0.3 }, { clipPath: 'inset(0 0 0% 0)', opacity: 1, duration: 0.38, ease: 'power3.out', clearProps: 'clipPath,opacity' });
+}

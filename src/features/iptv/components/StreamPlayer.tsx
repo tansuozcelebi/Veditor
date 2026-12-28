@@ -10,10 +10,12 @@ import { cn } from '@/lib/utils';
 import type { Channel } from '../engine/catalog';
 import { t as tt, useI18n } from '../engine/i18n';
 import { canRecord, captureFrom, isMp4, startRecording, startSegmentRecording, toMp4, type Recording } from '../engine/recorder';
+import { useFullscreen } from '../engine/fullscreen';
 import { switchChannel, toggleLayer } from '../engine/motion';
 import { prefs } from '../engine/prefs';
 import { onRecordings, savedRecordings, saveRecording, type SavedRecording } from '../engine/recordings';
 import { Connecting } from './Connecting';
+import { FullscreenControls } from './FullscreenControls';
 import { RadioStage } from './RadioStage';
 import { RecordingsDialog } from './RecordingsDialog';
 import { TimeshiftBar } from './TimeshiftBar';
@@ -45,7 +47,7 @@ function frameSupport(url: string): { ok: true } | { ok: false; reason: 'insecur
  * segments through Media Source Extensions. That also makes the picture same-origin, which is what
  * lets the recorder capture it at all.
  */
-export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed, onPlaying, onDismiss, globe, globeOpen = false, onGlobe, className }: {
+export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed, onPlaying, onDismiss, globe, globeOpen = false, onGlobe, onStep, canStep = false, fullRef, fill = false, className }: {
   channel: Channel | null;
   /** Which way the switch went (-1 previous, +1 next, 0 picked from the list) – the picture slides in from there. */
   direction?: number;
@@ -61,6 +63,13 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
   globe?: React.ReactNode;
   globeOpen?: boolean;
   onGlobe?: (open: boolean) => void;
+  /** Previous (-1) and next (+1) channel, for the buttons in full screen. */
+  onStep?: (delta: number) => void;
+  canStep?: boolean;
+  /** Receives the function that opens full screen; to be called from a click, or the browser refuses. */
+  fullRef?: React.RefObject<((landscape: boolean) => void) | null>;
+  /** On a phone: takes all the height there is, the menu below being folded. */
+  fill?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -300,38 +309,48 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
     hlsRef.current?.destroy();
   }, []);
 
+  const fs = useFullscreen(stageRef, { hold: status !== 'playing' || shown });
+  useEffect(() => { if (!fullRef) return; fullRef.current = (landscape) => void fs.enter(landscape); return () => { fullRef.current = null; }; }, [fullRef, fs.enter]); // eslint-disable-line react-hooks/exhaustive-deps
+  // in full screen a tap first brings the buttons back; only the next one pauses
+  const wasHidden = useRef(false);
+
   const label = sharing ? t('share.on') : channel?.sortName ?? '';
 
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)} id="playerPanel">
       {/* on a phone the picture is a 16:9 band at the top, so the channel list keeps the rest */}
-      <div ref={stageRef} className={cn("relative flex min-h-0 flex-1 items-center justify-center bg-black max-[900px]:flex-none", shown ? 'max-[900px]:h-[36dvh]' : 'max-[900px]:aspect-video')} id="playerStage">
+      <div
+        ref={stageRef} id="playerStage" data-full={fs.full}
+        className={cn('flex min-h-0 flex-1 items-center justify-center bg-black', fs.covering ? 'fixed inset-0 z-50 h-dvh w-screen' : cn('relative', !fs.full && !fill && 'max-[900px]:flex-none', !fs.full && !fill && (shown ? 'max-[900px]:h-[36dvh]' : 'max-[900px]:aspect-video')))}
+        onPointerDownCapture={(e) => { wasHidden.current = fs.full && !fs.controls && e.pointerType !== 'mouse'; fs.wake(); }}
+        onPointerMove={(e) => { if (fs.full && e.pointerType === 'mouse') fs.wake(); }}
+      >
         <video
           ref={videoRef}
           id="playerVideo"
-          className={cn('max-h-full max-w-full', shown && (status === 'playing' ? 'absolute right-14 bottom-3 z-20 aspect-video w-56 cursor-pointer rounded-lg bg-black shadow-2xl ring-1 ring-white/25 max-[900px]:w-32' : 'invisible'))}
+          className={cn('max-h-full max-w-full', fs.full && !shown && 'size-full object-contain', shown && (status === 'playing' ? 'absolute right-14 bottom-3 z-20 aspect-video w-56 cursor-pointer rounded-lg bg-black shadow-2xl ring-1 ring-white/25 max-[900px]:w-32' : 'invisible'))}
           playsInline
           autoPlay
           controls={false}
-          onClick={() => { const v = videoRef.current!; if (shown) onGlobe?.(false); else if (v.paused) void v.play().catch(() => {}); else v.pause(); }}
+          onClick={() => { const v = videoRef.current!; if (wasHidden.current) return; if (shown) onGlobe?.(false); else if (v.paused) void v.play().catch(() => {}); else v.pause(); }}
         />
         {channel?.kind === 'radio' && !sharing && !shown && status !== 'error' && <RadioStage channel={channel} playing={status === 'playing'} />}
         {globe && <div ref={layerRef} className="absolute inset-0 z-10" id="globeLayer">{globe}</div>}
         {status === 'idle' && !sharing && !shown && <p className="text-muted-foreground absolute text-sm" id="playerIdle">{t('player.idle')}</p>}
         {status === 'loading' && channel && <Connecting channel={channel} />}
         {status === 'error' && !framed && (
-          <div className="absolute z-30 max-w-md rounded-xl bg-black/85 max-[900px]:max-h-full max-[900px]:overflow-y-auto">
-          {onDismiss && <Button id="btnErrorClose" size="icon-sm" variant="ghost" className="absolute top-1.5 right-1.5" aria-label={t('player.dismiss')} title={t('player.dismiss')} onClick={onDismiss}><X /></Button>}
+          <div className={cn('absolute z-30 max-w-md rounded-xl bg-black/85 max-[900px]:max-h-full max-[900px]:overflow-y-auto', fs.full && 'mx-[4.75rem]')}>
+          {onDismiss && <Button id="btnErrorClose" size="icon-sm" variant="ghost" className="absolute top-1.5 right-1.5" aria-label={t('player.dismiss')} title={t('player.dismiss')} onClick={() => { fs.exit(); onDismiss(); }}><X /></Button>}
           <div className="p-6 text-center max-[900px]:p-3" id="playerError">
             <p className="mb-1 font-semibold text-red-400">{t('player.error')}</p>
             <p className="mb-3 text-sm text-white/80">{t(`player.${errorKind}`)}</p>
-            <div className="flex justify-center gap-2">
+            <div className={cn('flex justify-center gap-2', fs.full && 'flex-wrap')}>
               <Button size="sm" variant="secondary" onClick={() => setAttempt((n) => n + 1)}><RotateCw /> {t('player.retry')}</Button>
               {channel && <Button size="sm" variant="outline" asChild><a href={channel.url} target="_blank" rel="noreferrer"><ExternalLink /> {t('player.open')}</a></Button>}
               {channel && (() => {
-                const fs = frameSupport(channel.url);
+                const frame = frameSupport(channel.url);
                 return (
-                  <Button id="btnFrame" size="sm" variant="outline" disabled={!fs.ok} title={fs.ok ? t('frame.hint') : t('frame.no.' + fs.reason)} onClick={() => setFramed(true)}>
+                  <Button id="btnFrame" size="sm" variant="outline" disabled={!frame.ok} title={frame.ok ? t('frame.hint') : t('frame.no.' + frame.reason)} onClick={() => setFramed(true)}>
                     <AppWindow /> {t('frame.try')}
                   </Button>
                 );
@@ -367,9 +386,15 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
           </div>
         )}
         <TimeshiftBar videoRef={videoRef} hlsRef={hlsRef} enabled={status === 'playing' && !sharing && !shown && channel?.kind !== 'radio'} />
+        {fs.full && !framed && (
+          <FullscreenControls
+            visible={fs.controls} canStep={canStep && !sharing} onStep={(d) => { fs.wake(); onStep?.(d); }} muted={muted} onMute={() => setMuted((m) => !m)}
+            globe={!!globe} globeOpen={shown} onGlobe={() => onGlobe?.(!shown)} onExit={fs.exit}
+          />
+        )}
         {sharing && <Badge className="absolute top-3 left-3 z-20 bg-blue-600 text-white">{t('share.on')}</Badge>}
         {recordingMs !== null && (
-          <Badge className="absolute top-3 right-3 z-20 gap-1.5 bg-red-600 text-white" id="recBadge">
+          <Badge className={cn('absolute z-20 gap-1.5 bg-red-600 text-white', fs.full ? 'top-16 right-3' : 'top-3 right-3')} id="recBadge">
             <Circle className="size-2 animate-pulse fill-current" /> {t('rec.on', { time: formatTime(recordingMs / 1000, { ms: false }) })}
           </Badge>
         )}
@@ -386,12 +411,12 @@ export function StreamPlayer({ channel, direction = 0, onSendToEditor, onFailed,
         <Button id="btnMute" variant="ghost" size="icon-sm" title={t('player.mute')} onClick={() => setMuted((m) => !m)}>{muted ? <VolumeX /> : <Volume2 />}</Button>
         <Slider id="playerVolume" className="w-24 max-[900px]:hidden" min={0} max={1} step={0.01} value={[volume]} onValueChange={(v) => { setVolume(v[0]); setMuted(v[0] === 0); }} aria-label={t('player.volume')} />
         <Button id="btnPip" variant="ghost" size="icon-sm" title={t('player.pip')} onClick={() => { const v = videoRef.current!; if (document.pictureInPictureElement) void document.exitPictureInPicture(); else void v.requestPictureInPicture?.().catch(() => {}); }}><PictureInPicture2 /></Button>
-        <Button id="btnFull" variant="ghost" size="icon-sm" title={t('player.fullscreen')} onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void stageRef.current?.requestFullscreen?.().catch(() => {}); }}><Maximize2 /></Button>
+        <Button id="btnFull" variant="ghost" size="icon-sm" title={t('player.fullscreen')} onClick={() => void fs.enter(!shown && channel?.kind !== 'radio')}><Maximize2 /></Button>
         {channel && (
           <Button id="btnCopyUrl" variant="ghost" size="icon-sm" title={t('player.copy')} onClick={() => { void navigator.clipboard?.writeText(channel.url).then(() => toast.success(t('player.copied')), () => {}); }}><Copy /></Button>
         )}
         <Button id="btnShare" size="sm" variant={sharing ? 'default' : 'outline'} onClick={() => (sharing ? stopSharing() : void startSharing())}>
-          <MonitorUp /> {sharing ? t('share.stop') : t('share.start')}
+          <MonitorUp /> <span className="max-[520px]:sr-only">{sharing ? t('share.stop') : t('share.start')}</span>
         </Button>
         <Button id="btnRecord" size="sm" variant={recordingMs !== null ? 'destructive' : 'outline'} onClick={() => (recordingMs !== null ? void endRecording() : beginRecording())}>
           {recordingMs !== null ? <Square /> : <Circle />} {recordingMs !== null ? t('rec.stop') : t('rec.start')}
