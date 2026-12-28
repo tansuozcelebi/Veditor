@@ -140,7 +140,7 @@ export class Globe {
     this.controls.update();
 
     const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => { this.canvas.addEventListener(type, fn); this.off.push(() => this.canvas.removeEventListener(type, fn)); };
-    on('pointerdown', (e) => { this.touches.add(e.pointerId); this.down = { x: e.clientX, y: e.clientY, t: performance.now(), many: this.touches.size > 1 || !!this.down?.many }; this.events.onHover(null); });
+    on('pointerdown', (e) => { this.settle(); this.touches.add(e.pointerId); this.down = { x: e.clientX, y: e.clientY, t: e.timeStamp, many: this.touches.size > 1 || !!this.down?.many }; this.events.onHover(null); });
     on('pointermove', (e) => { if (e.pointerType === 'mouse' && !this.touches.size) { this.hoverAt = { x: e.clientX, y: e.clientY }; this.wake(); } });
     on('pointerleave', () => { this.hoverAt = null; this.events.onHover(null); });
     on('pointercancel', (e) => { this.touches.delete(e.pointerId); this.down = null; });
@@ -149,7 +149,7 @@ export class Globe {
       const d = this.down;
       if (this.touches.size) return;
       this.down = null;
-      if (!d || d.many || performance.now() - d.t > 600 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > (e.pointerType === 'mouse' ? 5 : 12)) return;
+      if (!d || d.many || e.timeStamp - d.t > 600 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > (e.pointerType === 'mouse' ? 5 : 12)) return;
       this.click(e.clientX, e.clientY, e.pointerType === 'mouse' ? 9 : 22);
     });
     const ro = new ResizeObserver(() => this.resize());
@@ -276,10 +276,13 @@ export class Globe {
     } else if (fly) { const h = latLng(this.camera.position); this.flyTo(h.lat, h.lng, this.home); }
     this.dim();
   }
+  /** Ends the glide left over from a drag or the wheel, so that what is aimed at stays where it is. */
+  private settle() { this.controls.enableDamping = false; this.controls.update(); this.controls.enableDamping = true; }
   /** Moves the camera over a place, rising a little on a long way. */
   flyTo(lat: number, lng: number, distance = this.camera.position.length()) {
     this.controls.autoRotate = false;
     this.flight?.kill();
+    this.settle();
     const s = { ...latLng(this.camera.position), d: this.camera.position.length() };
     const dl = ((((lng - s.lng) % 360) + 540) % 360) - 180, way = Math.hypot(lat - s.lat, dl);
     const k = { t: 0 };

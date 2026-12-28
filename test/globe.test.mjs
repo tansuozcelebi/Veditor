@@ -36,6 +36,8 @@ const errors = [];
 const open = async (options) => {
   const ctx = await browser.newContext({ locale: 'tr-TR', reducedMotion: 'reduce', ...options });
   await ctx.route('https://radio.test/**', (r) => r.fulfill({ status: 200, contentType: 'audio/wav', headers: { 'access-control-allow-origin': '*' }, body: readFileSync(join(fixtures, 'tone.wav')) }));
+  // refused only after a moment, as a real host would: a lookup that fails at once never gets to say it is connecting
+  await ctx.route('https://stream.invalid/**', async (r) => { await new Promise((ok) => setTimeout(ok, 1200)); await r.abort().catch(() => {}); });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(e.message));
   return { ctx, page };
@@ -144,6 +146,10 @@ try {
   const turned = await state();
   await page.mouse.wheel(0, -400); await page.waitForTimeout(700);
   const zoomed = await state();
+  // a glide still under way must not carry on after a flight, from under the pointer
+  await page.mouse.move(box.x + 300, box.y + 400); await page.mouse.down(); await page.mouse.move(box.x + 420, box.y + 400, { steps: 3 }); await page.mouse.up();
+  const still = await page.evaluate(async () => { const g = window.veditorTv.globe; g.flyTo(39, 35, 2); const at = () => [g.state.lat, g.state.lng]; await new Promise((r) => setTimeout(r, 50)); const a = at(); await new Promise((r) => setTimeout(r, 600)); const b = at(); return Math.hypot(a[0] - b[0], a[1] - b[1]); });
+  check('the globe stands still where a flight ends', still < 0.01, String(still));
   await page.screenshot({ path: join(out, 'globe.png') });
   check('the globe shows TV and radio together, turns under the mouse and zooms with the wheel',
     first.points === 7 && Math.abs(turned.lng - first.lng) > 8 && zoomed.distance < turned.distance - 0.05, JSON.stringify({ first, turned, zoomed }));
