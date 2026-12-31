@@ -166,6 +166,6 @@ export interface ViewState {
 export interface ProjectFile { app: 'veditor'; version: number; project: Project; media: MediaSummary[]; view?: ViewState }
 
 export interface ExportFormat { mime: string; label: string; ext: string; video: boolean }
-export interface ExportOptions { format: ExportFormat; fps: number; videoBitrate?: number; audioBitrate?: number; muteMonitor?: boolean }
-export interface ExportProgress { time: number; duration: number; progress: number }
-export interface ExportResult { blob: Blob; ext: string; duration: number }
+export interface ExportOptions { format: ExportFormat; fps: number; videoBitrate?: number; audioBitrate?: number; muteMonitor?: boolean; /** Record while playing even where the fast way would work. */ realtime?: boolean }
+export interface ExportProgress { time: number; duration: number; progress: number; /** The browser cannot encode ahead: the film is being recorded while it plays. */ realtime?: boolean }
+export interface ExportResult { blob: Blob; ext: string; duration: number; realtime?: boolean }

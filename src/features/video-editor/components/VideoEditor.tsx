@@ -6,7 +6,7 @@ import { EditorProvider, useEditor, useI18n, type EditorContextValue, type Edito
 import { TopBar } from './TopBar';
 import { useImportFiles } from '../hooks/useImportFiles';
 import { EditorDock, LayoutMenu, MobileWorkspace, type DockHandle, type DockPanelProps, type MobileTab } from './EditorDock';
-import { ExportDialog, ExportSettingsDialog } from './ExportDialog';
+import { ExportDialog, ExportChooser } from './ExportDialog';
 import { useExport } from '../hooks/useExport';
 import { RecordDialog } from './RecordDialog';
 import { AutoCaptionDialog } from './AutoCaptionDialog';
@@ -95,10 +95,12 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   const importFiles = useImportFiles();
   const timelineRef = useRef<Timeline | null>(null);
   const exporting = useExport(onExport);
-  const startExport = useRef(exporting.start); startExport.current = exporting.start;
-  const [exportSettings, setExportSettings] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  // what the video should be is asked first; picking a size starts it
+  const askExport = () => { if (exporting.status?.state === 'running') return; if (store.projectDuration() <= 0) { toast.error(t('export.empty')); return; } setChoosing(true); };
+  const startExport = useRef(askExport); startExport.current = askExport;
   const phone = usePhoneLayout();
-  const [mobileTab, setMobileTab] = useState<MobileTab>('timeline');
+  const [mobileTab, setMobileTab] = useState<MobileTab>(() => (store.project.clips.length ? 'timeline' : 'library'));
   const [recordOpen, setRecordOpen] = useState(false);
   const [captionsFor, setCaptionsFor] = useState<{ mediaId?: string } | null>(null);
   const [lyrics, setLyrics] = useState<{ file?: File } | null>(null);
@@ -527,6 +529,22 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
     return () => { delete (window as any).veditor; };
   }, [freezeFrame, reverseSelected, markBeats, addSticker, store, player, exporter, dock, addMediaToTimeline, addTextClip, addMagnifierClip, importCaptions, threePoint, crossfadeSelected, splitSelected, deleteSelected, detachAudioSelected, importFiles]);
 
+  // On a phone the steps follow the work: the first files go straight onto the timeline, one after the
+  // other, and as soon as there is something on it – imported, restored, from a template – it is shown.
+  const watch = useCallback((cb: () => void) => { const off = [store.on('media', cb), store.on('change', cb)]; return () => off.forEach((f) => f()); }, [store]);
+  const hasMedia = useSyncExternalStore(watch, () => store.media.size > 0), hasClips = useSyncExternalStore(watch, () => store.project.clips.length > 0);
+  const firstImport = (added: MediaItem[]) => {
+    if (store.project.clips.length) return;
+    let end = 0;
+    for (const m of added) { const c = addMediaToTimeline(m.id, { time: m.kind === 'audio' ? 0 : end, quiet: true }); if (c && m.kind !== 'audio') end = c.start + c.duration; }
+    player.seek(0);
+  };
+  const had = useRef(hasClips);
+  useEffect(() => {
+    if (hasClips && !had.current && !touring) setMobileTab((tab) => (tab === 'library' ? 'timeline' : tab));
+    had.current = hasClips;
+  }, [hasClips, touring]);
+
   /** Brings the properties panel into view – reopening it if it was closed, switching tabs on a phone. */
   const openInspector = () => {
     if (phone) { setMobileTab('inspector'); return; }
@@ -569,7 +587,8 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
   const panels: DockPanelProps = {
     library: {
       selectedId: libSelected, onSelect: setLibSelected,
-      onAdd: (id) => { addMediaToTimeline(id, { time: player.currentTime }); },
+      onAdd: (id) => { if (addMediaToTimeline(id, { time: player.currentTime }) && phone) toast.success(t('mobile.added')); },
+      onImported: phone ? firstImport : undefined, next: phone ? () => setMobileTab('timeline') : undefined,
       onRecord: () => setRecordOpen(true), onCaptions: (id) => setCaptionsFor({ mediaId: id }),
       onDragStart: (m) => timelineRef.current?.setDraggingMediaKind(m.kind),
       onRemove: removeMedia,
@@ -597,13 +616,13 @@ function EditorShell({ embedded, className, onExport, show, tour = true }: Video
 
   return (
     <div ref={rootRef} className={cn('veditor bg-background text-foreground dark flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden', className)}>
-      <TopBar embedded={embedded} onExport={() => void exporting.start()} onExportSettings={() => setExportSettings(true)} onSave={saveProject} onOpen={(f) => void openProjectFile(f)} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
+      <TopBar embedded={embedded} onExport={askExport} onSave={saveProject} onOpen={(f) => void openProjectFile(f)} layout={phone ? null : <LayoutMenu dock={dock} />} status={<AutosaveIndicator />} onTemplates={() => setTemplatesOpen(true)} onHelp={() => setHelpOpen(true)} kept={kept.length} onKept={() => setKeptOpen(true)} />
       <RestoreBanner />
       {phone
-        ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} />
+        ? <MobileWorkspace className="min-h-0 min-w-0 flex-1" panels={panels} tab={mobileTab} onTab={setMobileTab} done={[...(hasMedia ? ['library' as const] : []), ...(hasClips ? ['timeline' as const] : [])]} />
         : <EditorDock className="min-h-0 min-w-0 flex-1" panels={panels} onHandle={setDock} />}
       <ExportDialog job={exporting} />
-      {exportSettings && <ExportSettingsDialog job={exporting} onClose={() => setExportSettings(false)} />}
+      {choosing && <ExportChooser job={exporting} onClose={() => setChoosing(false)} />}
       {templatesOpen && <TemplatesDialog onClose={() => setTemplatesOpen(false)} />}
       {keptOpen && <KeptProjectsDialog projects={kept} onClose={() => setKeptOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} onTour={() => { setHelpOpen(false); setTouring(true); }} />}

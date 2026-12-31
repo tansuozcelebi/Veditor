@@ -86,8 +86,9 @@ MediaRecorder desteği kısıtlıdır. Node 20+ gerekir.
 4. Bir klibi seçince **Özellikler** panelinde ses, fade, opaklık, ölçek, konum, kırpma/döndürme, efektler, keyframe animasyonu, geçişler ve yazı/büyüteç ayarları görünür.
    Seçtiğiniz medya aynı anda soldaki **Kaynak Oynatıcı**'da açılır; oradan izleyip **Ekle** ile zaman çizelgesine koyabilirsiniz.
 5. **Ses Kaydet** ile mikrofondan seslendirme kaydedin; kayıt oynatma kafasından başlar ve durdurunca ses kanalına eklenir.
-6. **Dışa Aktar**'a basın; video hazırlanır ve bitince kendiliğinden iner. Biçim, çözünürlük, FPS ve kalite düğmenin yanındaki oktadır. Dışa aktarma gerçek zamanlı çalışır
-   (5 dakikalık proje ≈ 5 dakika); sekmeyi ön planda tutun.
+6. **Dışa Aktar**'a basın; bir boyut (480p … 4K) seçin; video hazırlanır ve bitince kendiliğinden iner. Biçim, FPS ve kalite aynı penceredeki listelerdedir.
+   Tarayıcı WebCodecs destekliyorsa kareler gerçek zamandan bağımsız işlenir (`engine/offline.ts`, mediabunny); desteklemiyorsa video oynatılarak
+   kaydedilir ve videonun süresi kadar sürer.
 
 ### Canlı TV (Oynatıcı sayfası)
 
@@ -227,7 +228,9 @@ src/features/video-editor/         ▶ ÖZELLİK MODÜLÜ (host uygulamaya kopya
   engine/projectfile.ts            .veditor dosyası: proje, medya ve yazı tipleri bir arada
   engine/view.ts                   Oynatma kafası, yakınlaştırma, seçim ve işaretler
   engine/timeline.ts               Zaman çizelgesi DOM motoru (cetvel, sürükleme/kırpma/yapışma) – React ref ile sarılır
-  engine/exporter.ts               MediaRecorder tabanlı dışa aktarma
+  engine/exporter.ts               Dışa aktarma: hızlı yol, olmazsa MediaRecorder
+  engine/offline.ts                Kare kare hızlı dışa aktarma (WebCodecs)
+  engine/mediafile.ts              Dosyadan doğrudan kare ve ses okuma
   engine/webm-fix.ts               WebM çıktısına Duration alanı ekleyen EBML yamalayıcı
   engine/i18n.ts                   TR / EN çeviriler
 public/api/convert.php             Sunucu tarafı dönüştürme uç noktası (PHP + ffmpeg, işler halinde)

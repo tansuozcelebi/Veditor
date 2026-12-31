@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react';
-import { Captions, Mic, Music, Plus, X } from 'lucide-react';
+import { ArrowRight, Captions, Mic, Music, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useEditor, useI18n, useStoreEvents } from '../hooks/useEditor';
@@ -9,14 +9,16 @@ import { ACCEPT_ATTRIBUTE, AUDIO_ACCEPT_ATTRIBUTE } from '../engine/media';
 import type { MediaItem } from '../engine/types';
 import { cn } from '@/lib/utils';
 
-export function MediaLibrary({ onAdd, onRecord, onCaptions, onDragStart, selectedId, onSelect, onRemove }: {
+export function MediaLibrary({ onAdd, onRecord, onCaptions, onDragStart, selectedId, onSelect, onRemove, onImported, next }: {
   onAdd: (mediaId: string) => void; onRecord: () => void; onCaptions: (mediaId: string) => void; onDragStart: (m: MediaItem) => void;
   selectedId: string | null; onSelect: (id: string) => void; onRemove: (m: MediaItem) => void;
+  /** Files the user has just brought in here. */ onImported?: (added: MediaItem[]) => void; /** On a phone: the way on to the next step. */ next?: () => void;
 }) {
   const { store } = useEditor();
   const { t } = useI18n();
   useStoreEvents(['media']);
-  const importFilesFn = useImportFiles();
+  const importInto = useImportFiles();
+  const importFilesFn = async (files: File[]) => { const added = await importInto(files); if (added.length) onImported?.(added); };
   const fileInput = useRef<HTMLInputElement>(null);
   const audioInput = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -49,7 +51,8 @@ export function MediaLibrary({ onAdd, onRecord, onCaptions, onDragStart, selecte
         {items.length === 0 && (
           <div className="text-muted-foreground pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-sm" id="libraryEmpty">
             <div className="mb-2 text-4xl">🎬</div>
-            <p>{t('library.empty')}</p>
+            <p>{t(next ? 'mobile.empty' : 'library.empty')}</p>
+            {next && <Button id="btnImportBig" size="lg" className="pointer-events-auto mt-5 h-14 px-8 text-base" onClick={() => fileInput.current?.click()}><Plus className="size-5" /> {t('mobile.pick')}</Button>}
           </div>
         )}
         <div className="grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-2.5" id="libraryList">
@@ -74,11 +77,12 @@ export function MediaLibrary({ onAdd, onRecord, onCaptions, onDragStart, selecte
                 {m.kind === 'audio' && <Button size="icon-xs" variant="secondary" data-captions={m.id} title={t('autocc.hint')} aria-label={t('autocc.hint')} onClick={(e) => { e.stopPropagation(); onCaptions(m.id); }}><Captions /></Button>}
                 <Button size="icon-xs" variant="secondary" title={t('library.remove')} onClick={(e) => { e.stopPropagation(); onRemove(m); }}><X /></Button>
               </div>
-              {m.analyzing && <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-[11px] text-white">{t('library.analyzing')}</div>}
+              {m.analyzing && <div className="pointer-events-none absolute top-14 right-1.5 rounded bg-black/70 px-1.5 text-[10px] text-white">{t('library.analyzing')}</div>}
             </div>
           ))}
         </div>
       </div>
+      {next && items.length > 0 && <div className="border-t p-2.5"><Button id="btnNextStep" className="h-11 w-full" onClick={next}>{t('mobile.next')} <ArrowRight /></Button></div>}
     </aside>
   );
 }

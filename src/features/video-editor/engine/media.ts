@@ -3,6 +3,7 @@ import { uid, IMAGE_DEFAULT_DURATION, type Store } from './state';
 import type { MediaItem, MediaKind, Thumbnail } from './types';
 import { transcodeToPlayable, type StreamSummary, type TranscodeProgress } from './transcode';
 import { chooseFormat, probeServer, resetServerProbe, ServerConvertError, transcodeOnServer } from './serverTranscode';
+import type { AnalysisJob, AnalysisNews } from './analysis.worker';
 import { log, trace } from './diagnostics';
 
 const THUMB_COUNT = 12;
@@ -153,8 +154,8 @@ export async function loadMedia(file: File, tr?: ReturnType<typeof trace>): Prom
   return m;
 }
 
-/** Generate thumbnails for a video (sequential seeks on an offscreen element). */
-export async function generateThumbnails(m: MediaItem, onProgress?: (thumbs: Thumbnail[]) => void): Promise<Thumbnail[]> {
+/** Generate thumbnails for a video: sequential seeks on an offscreen element. `rest` is awaited between them. */
+export async function generateThumbnails(m: MediaItem, onProgress?: (thumbs: Thumbnail[]) => void, rest: () => Promise<void> = async () => {}): Promise<Thumbnail[]> {
   if (m.kind !== 'video' || !m.duration) return [];
   const video = document.createElement('video');
   video.preload = 'auto'; video.muted = true; video.playsInline = true;
@@ -174,6 +175,7 @@ export async function generateThumbnails(m: MediaItem, onProgress?: (thumbs: Thu
       thumbs.push({ time: t, url: canvas.toDataURL('image/jpeg', 0.7) });
       if (i === 0) m.poster = thumbs[0].url;
       onProgress && onProgress(thumbs);
+      await rest();
     } catch (e) { console.warn('thumbnail failed', e); break; }
   }
   video.removeAttribute('src'); video.load();
@@ -206,12 +208,37 @@ export async function generatePeaks(m: MediaItem): Promise<Float32Array | null> 
     for (let j = s; j < e; j++) { const v = Math.abs(data[j]); if (v > max) max = v; }
     peaks[i] = max;
   }
-  // normalise softly
-  let gmax = 0; for (let i = 0; i < n; i++) if (peaks[i] > gmax) gmax = peaks[i];
-  if (gmax > 0) for (let i = 0; i < n; i++) peaks[i] = Math.min(1, peaks[i] / gmax);
-  m.hasAudio = gmax > 0.0005;
+  return normalised(m, peaks);
+}
+function normalised(m: MediaItem, peaks: Float32Array): Float32Array {
+  const max = peaks.reduce((a, v) => Math.max(a, v), 0);
+  if (max > 0) for (let i = 0; i < peaks.length; i++) peaks[i] = Math.min(1, peaks[i] / max);
+  m.hasAudio = max > 0.0005;
   return peaks;
 }
+
+/** Thumbnails and waveform from the analysis worker; tells which of the two are settled. */
+function analyseAside(m: MediaItem, busy: () => boolean, onPicture: () => void): Promise<{ pictures: boolean; sound: boolean }> {
+  return new Promise((resolve) => {
+    const done = { pictures: m.kind !== 'video', sound: false };
+    let worker: Worker;
+    try { worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' }); } catch { resolve(done); return; }
+    let held = false;
+    const watch = setInterval(() => { if (busy() !== held) { held = !held; worker.postMessage({ hold: held }); } }, 200);
+    const end = () => { clearInterval(watch); worker.terminate(); resolve(done); };
+    worker.onerror = (e) => { console.warn('[veditor] analysis worker failed', e.message); end(); };
+    worker.onmessage = ({ data }: MessageEvent<AnalysisNews>) => {
+      if ('picture' in data) { m.thumbnails = [...m.thumbnails, data.picture]; m.poster ||= data.picture.url; onPicture(); }
+      else if ('pictures' in data) { done.pictures = data.pictures; if (!data.pictures) m.thumbnails = []; }
+      else { done.sound = data.sound !== null; if (data.sound) m.peaks = normalised(m, data.sound); else if (data.sound === false) m.hasAudio = false; end(); }
+    };
+    const job: AnalysisJob = { file: m.file, duration: m.duration, pictures: m.kind === 'video' ? Math.min(THUMB_COUNT, Math.max(1, Math.ceil(m.duration))) : 0, height: THUMB_H, perSecond: PEAKS_PER_SECOND };
+    worker.postMessage(job);
+  });
+}
+
+/** Files are looked into one after another: several at once would take a phone's decoders and memory from the editor. */
+let analysis: Promise<void> = Promise.resolve();
 
 /** A file the browser refused to decode can still be rescued by converting it. */
 const RECOVERABLE: ImportFailReason[] = ['codec', 'decode'];
@@ -251,6 +278,8 @@ async function convertForPlayback(file: File, tr: ReturnType<typeof trace> | und
 }
 
 export interface ImportHooks {
+  /** While this holds – playing, exporting – thumbnails and waveforms wait. */
+  busy?: () => boolean;
   onMedia?: (m: MediaItem) => void;
   onError?: (file: File, e: Error) => void;
   /** Called while a file is being converted because the browser cannot decode it; `null` means finished. */
@@ -260,7 +289,7 @@ export interface ImportHooks {
 }
 
 /** Full import pipeline: metadata → add to store → background analysis. */
-export async function importFiles(store: Store, files: File[], { onMedia, onError, onTranscode, signal }: ImportHooks = {}): Promise<MediaItem[]> {
+export async function importFiles(store: Store, files: File[], { onMedia, onError, onTranscode, signal, busy }: ImportHooks = {}): Promise<MediaItem[]> {
   const added: MediaItem[] = [];
   for (const file of files) {
     const tr = trace(file.name);
@@ -313,10 +342,15 @@ export async function importFiles(store: Store, files: File[], { onMedia, onErro
       tr.end(true, { kind: m.kind, duration: +m.duration.toFixed(3), width: m.width, height: m.height, transcoded: !!m.transcoded, convertedBy: m.convertedBy });
       onMedia && onMedia(m);
       // background analysis (don't block UI)
-      (async () => {
+      const rest = async () => { do await new Promise((r) => setTimeout(r, busy?.() ? 250 : 0)); while (busy?.()); };
+      if (m.kind !== 'image') analysis = analysis.then(async () => {
         try {
-          if (m.kind === 'video') m.thumbnails = await generateThumbnails(m, () => store.emit('media'));
-          m.peaks = await generatePeaks(m);
+          await rest();
+          if (!store.media.has(m.id)) return; // removed again while it waited
+          const done = await analyseAside(m, () => !!busy?.(), () => store.emit('media'));
+          // whatever the worker could not read, the media elements may
+          if (!done.pictures) m.thumbnails = await generateThumbnails(m, (soFar) => { m.thumbnails = [...soFar]; store.emit('media'); }, rest);
+          if (!done.sound) { await rest(); m.peaks = await generatePeaks(m); }
         } catch (e) {
           console.warn('analysis failed', m.name, e); // the clip stays usable without thumbnails / waveform
         } finally {
@@ -325,7 +359,7 @@ export async function importFiles(store: Store, files: File[], { onMedia, onErro
           store.emit('media');
           store.emit('mediaAnalyzed', m);
         }
-      })();
+      });
     } catch (e) {
       tr.end(false, e);
       onError && onError(file, e as Error);

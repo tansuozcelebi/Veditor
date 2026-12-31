@@ -6,7 +6,7 @@ import type { MediaItem } from '../engine/types';
 
 /** Imports files into the media library, converting codecs the browser cannot decode, with localized toasts. */
 export function useImportFiles() {
-  const { store } = useEditor();
+  const { store, player } = useEditor();
   const { t } = useI18n();
   return async (files: File[]) => {
     if (!files.length) return [] as MediaItem[];
@@ -29,6 +29,7 @@ export function useImportFiles() {
     try {
       added = await importFiles(store, files, {
         signal: abort.signal,
+        busy: () => player.playing || player.exporting,
         onTranscode: (file, p) => {
           const id = converting.get(file.name);
           if (!p) { // finished (either way); the success/error toast follows
