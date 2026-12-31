@@ -1,0 +1,94 @@
+import { useEffect, useRef, useState } from 'react';
+import { History, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { useEditor, useI18n } from '../hooks/useEditor';
+import { useImportFiles } from '../hooks/useImportFiles';
+import { clearSession, loadSession, type AutosaveStatus, type SavedSession } from '../engine/autosave';
+import { restoreInto } from '../engine/handoff';
+import { cn } from '@/lib/utils';
+
+const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/**
+ * On a fresh editor with nothing in it, offers the session saved last time in this browser. Saving
+ * starts once that question is answered, or as soon as the user starts on something new.
+ */
+export function RestoreBanner() {
+  const session = useEditor();
+  const { store, autosave, ui } = session;
+  const { t } = useI18n();
+  const importFiles = useImportFiles();
+  const [saved, setSaved] = useState<SavedSession | null>(null);
+  const [busy, setBusy] = useState(false);
+  // a ref too: the restore's own imports must not count as "starting on something new"
+  const restoring = useRef(false);
+
+  useEffect(() => {
+    if (ui.restoreChecked) { autosave.arm(); return; }
+    ui.restoreChecked = true;
+    const empty = !store.project.clips.length && !store.media.size;
+    if (!empty) { autosave.arm(); return; }
+    let alive = true;
+    void loadSession().then((s) => { if (!alive) return; if (s) setSaved(s); else autosave.arm(); });
+    return () => { alive = false; };
+  }, [store, autosave, ui]);
+
+  // starting on something new answers the question too: the new work is what gets saved from now on
+  useEffect(() => {
+    if (!saved) return;
+    const fresh = () => { if (!restoring.current) { setSaved(null); autosave.arm(); } };
+    const off = store.on('change', fresh), offM = store.on('media', fresh);
+    return () => { off(); offM(); };
+  }, [saved, store, autosave]);
+
+  if (!saved) return null;
+
+  const restore = async () => {
+    setBusy(true);
+    restoring.current = true;
+    try {
+      const dropped = await restoreInto(session, saved, importFiles);
+      if (!dropped) autosave.settle(); // with files missing, the stored session is put on the shelf as it was
+      toast.success(t('autosave.restored', { n: store.project.clips.length }));
+      if (dropped) toast.error(t('project.missingDropped', { n: dropped }));
+    } finally {
+      restoring.current = false;
+      setBusy(false);
+      setSaved(null);
+      autosave.arm();
+    }
+  };
+  const discard = async () => { setSaved(null); await clearSession(); autosave.settle(); autosave.arm(); };
+
+  return (
+    <div id="restoreBanner" role="status" className="flex flex-wrap items-center gap-2 border-b border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-sm">
+      <History className="size-4 shrink-0 text-sky-400" />
+      <span className="min-w-0 flex-1">
+        {t('autosave.found', { name: saved.file.project.name || '—', time: time(saved.savedAt), n: saved.file.project.clips.length, m: saved.media.length })}
+      </span>
+      <Button id="btnRestoreSession" size="xs" disabled={busy} onClick={() => void restore()}>{busy ? t('autosave.restoring') : t('autosave.restore')}</Button>
+      <Button id="btnDiscardSession" size="xs" variant="ghost" disabled={busy} onClick={() => void discard()}><X /> {t('autosave.discard')}</Button>
+    </div>
+  );
+}
+
+/** "Saved 12:03" beside the project name. */
+export function AutosaveIndicator() {
+  const { autosave } = useEditor();
+  const { t } = useI18n();
+  const [s, setS] = useState<AutosaveStatus>(autosave.status);
+  useEffect(() => autosave.onStatus(setS), [autosave]);
+  if (s.state === 'idle') return null;
+  const label = s.state === 'saving' ? t('autosave.saving')
+    : s.state === 'saved' ? t('autosave.saved', { time: s.savedAt ? time(s.savedAt) : '' })
+    : s.state === 'off' ? t('autosave.off')
+    : t('autosave.failed');
+  return (
+    <span id="autosaveStatus" data-state={s.state}
+      title={s.state === 'error' ? s.error : s.mediaSkipped ? t('autosave.mediaSkipped', { n: s.mediaSkipped }) : t('autosave.hint')}
+      className={cn('text-muted-foreground shrink-0 text-[11px] max-[900px]:hidden', s.state === 'error' && 'text-destructive', s.mediaSkipped && 'text-amber-400')}>
+      {s.state === 'saved' ? '✓ ' : s.state === 'error' ? '⚠ ' : ''}{label}
+    </span>
+  );
+}

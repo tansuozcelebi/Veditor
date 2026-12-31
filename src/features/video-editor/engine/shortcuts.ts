@@ -1,0 +1,22 @@
+/** Keyboard shortcuts as shown to the user: keys, translation key. */
+export const SHORTCUTS: [keys: string, label: string][] = [
+  ['I / O', 'sc.inOut'],
+  [', / .', 'sc.insertOverwrite'],
+  ["; / '", 'sc.liftExtract'],
+  ['Alt+X', 'sc.clearMarks'],
+  ['Space', 'sc.play'],
+  ['S', 'sc.split'],
+  ['T', 'sc.text'],
+  ['Delete', 'sc.delete'],
+  ['Shift+Delete', 'sc.rippleDelete'],
+  ['Q / W', 'sc.rippleTrim'],
+  ['Ctrl+K', 'sc.addEdit'],
+  ['M', 'sc.marker'],
+  ['Shift+M', 'sc.nextMarker'],
+  ['Ctrl+Z', 'sc.undo'],
+  ['Ctrl+Y', 'sc.redo'],
+  ['Ctrl+D', 'sc.dup'],
+  ['← / →', 'sc.frame'],
+  ['Home / End', 'sc.home'],
+  ['Ctrl+Scroll', 'sc.zoom'],
+];

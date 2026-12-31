@@ -12,14 +12,21 @@ export interface CatalogSources {
   playlist: string;
   /** Base of the iptv-org API; '' turns the metadata off and leaves the playlist's own grouping. */
   api: string;
+  /** Base of the radio-browser API; without it there are no radio stations. */
+  radio?: string;
 }
 
 export const DEFAULT_SOURCES: CatalogSources = {
   playlist: 'https://iptv-org.github.io/iptv/index.m3u',
   api: 'https://iptv-org.github.io/api',
+  radio: 'https://de1.api.radio-browser.info',
 };
 
 export interface Channel {
+  kind: 'tv' | 'radio';
+  /** Where a radio station says it is. */
+  lat?: number;
+  lng?: number;
   /** Unique within the catalogue: several feeds of one channel share a tvg-id. */
   key: string;
   tvgId: string;
@@ -60,7 +67,7 @@ export interface Catalog {
 export type LoadStage = 'playlist' | 'metadata' | 'building' | 'done';
 export interface LoadProgress { stage: LoadStage; loaded?: number; total?: number }
 
-const CACHE_KEY = 'catalog.v2';        // v1 held the pre-feed-split join – it must not be reused
+const CACHE_KEY = 'catalog.v3';        // v1 held the pre-feed-split join, v2 had no `kind`
 const CACHE_TTL = 12 * 60 * 60 * 1000;
 
 interface ApiChannel {
@@ -158,6 +165,7 @@ function build(entries: M3uEntry[], meta: {
     const categoryNames = categories.map((c) => meta.categories.get(c)?.name || c);
     const languageNames = languages.map((l) => meta.languages.get(l)?.name || l);
     return {
+      kind: 'tv' as const,
       key,
       tvgId: e.tvgId,
       name,
@@ -188,7 +196,7 @@ function build(entries: M3uEntry[], meta: {
 export async function loadCatalog({ sources = DEFAULT_SOURCES, refresh = false, signal, onProgress }: {
   sources?: CatalogSources; refresh?: boolean; signal?: AbortSignal; onProgress?: (p: LoadProgress) => void;
 } = {}): Promise<Catalog> {
-  void idbDelete('catalog.v1').catch(() => {});   // whatever is left of the pre-feed-split catalogue
+  for (const old of ['catalog.v1', 'catalog.v2']) void idbDelete(old).catch(() => {});
   if (!refresh) {
     const cached = await idbGet<Catalog & { sources?: CatalogSources }>(CACHE_KEY).catch(() => null);
     if (cached?.channels?.length && Date.now() - cached.report.fetchedAt < CACHE_TTL

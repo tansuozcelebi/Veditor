@@ -15,10 +15,20 @@ function normalizeBase(value) {
 }
 const base = normalizeBase(process.env.VITE_BASE_PATH);
 
+// onnxruntime-web makes Vite emit its 21 MB WebAssembly next to the bundles; the speech worker loads the
+// copy in public/ort/ instead (scripts/copy-ort.mjs), so the emitted one would only be dead weight
+const dropEmittedOrt = () => ({
+  name: 'drop-emitted-ort',
+  /** @param {unknown} _ @param {Record<string, unknown>} bundle */
+  generateBundle(_, bundle) { for (const f of Object.keys(bundle)) if (/ort-wasm.*\.wasm$/.test(f)) delete bundle[f]; },
+});
+
 export default defineConfig({
   base,
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), dropEmittedOrt()],
   resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  // the speech worker splits into chunks, which only module workers can
+  worker: { format: 'es', plugins: () => [dropEmittedOrt()] },
   server: { port: 8080 },
   preview: { port: 8080 },
 });

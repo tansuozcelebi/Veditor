@@ -1,0 +1,1 @@
+{ "name": "veditor-empty-stub", "version": "1.0.0", "description": "Stands in for the Node-only dependencies of @huggingface/transformers (onnxruntime-node, sharp), which the browser build never loads", "main": "index.js", "license": "MIT" }

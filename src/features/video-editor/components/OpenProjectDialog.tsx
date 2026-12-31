@@ -1,46 +1,56 @@
-import { useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useEditor, useI18n } from '../hooks/useEditor';
-import { useImportFiles } from '../hooks/useImportFiles';
-import type { MediaItem, ProjectFile } from '../engine/types';
+import { findStoredMedia, type SavedSession } from '../engine/autosave';
 import { cn } from '@/lib/utils';
 
-export function OpenProjectDialog({ data, onOpenChange }: { data: ProjectFile | null; onOpenChange: (o: boolean) => void }) {
+/**
+ * A project file without its media: finds them in the library and in this browser's storage, and asks
+ * for the rest.
+ */
+export function OpenProjectDialog({ data, onLoad, onOpenChange }: { data: SavedSession; onLoad: (s: SavedSession) => Promise<unknown>; onOpenChange: (o: boolean) => void }) {
   const { store } = useEditor();
   const { t } = useI18n();
-  const importFiles = useImportFiles();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [matches, setMatches] = useState<Map<string, MediaItem>>(() => new Map());
-  const needed = data?.media || [];
-  const current = new Map(matches);
-  for (const m of needed) if (!current.has(m.id)) { const hit = [...store.media.values()].find((x) => x.name === m.name); if (hit) current.set(m.id, hit); }
+  const [files, setFiles] = useState<Map<string, File>>(() => new Map());
+  const [busy, setBusy] = useState(false);
+  const needed = data.file.media ?? [];
 
-  function load() {
-    if (!data) return;
-    const project = data.project;
-    let dropped = 0;
-    project.clips = (project.clips || []).filter((c) => { if (c.kind === 'text') return true; const hit = c.mediaId ? current.get(c.mediaId) : null; if (!hit) { dropped++; return false; } c.mediaId = hit.id; return true; });
-    store.loadProject(project);
-    toast.success(t('project.loaded', { n: project.clips.length }));
-    if (dropped) toast.error(t('project.missingDropped', { n: dropped }));
-    onOpenChange(false);
-  }
+  useEffect(() => {
+    let alive = true;
+    const here = new Map<string, File>();
+    for (const m of needed) { const hit = [...store.media.values()].find((x) => x.name === m.name && x.size === m.size); if (hit) here.set(m.id, hit.file); }
+    setFiles(here);
+    void findStoredMedia(needed.filter((m) => !here.has(m.id))).then((found) => { if (alive && found.size) setFiles((f) => new Map([...found, ...f])); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  const choose = (list: File[]) => setFiles((f) => {
+    const next = new Map(f);
+    for (const m of needed) { const same = list.filter((x) => x.name === m.name), hit = same.find((x) => x.size === m.size) ?? same[0]; if (hit) next.set(m.id, hit); }
+    return next;
+  });
+  const load = async () => {
+    setBusy(true);
+    try { await onLoad({ ...data, media: needed.flatMap((m) => { const file = files.get(m.id); return file ? [{ id: m.id, name: m.name, type: file.type, file }] : []; }) }); }
+    finally { setBusy(false); }
+  };
 
   return (
-    <Dialog open={!!data} onOpenChange={onOpenChange}>
-      <DialogContent>
+    <Dialog open onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
+      <DialogContent id="openProjectDialog">
         <DialogHeader><DialogTitle>{t('project.openTitle')}</DialogTitle><DialogDescription>{t('project.relinkHint')}</DialogDescription></DialogHeader>
-        <div className="grid gap-1 text-sm">
-          {needed.map((m) => { const hit = current.get(m.id); return (
-            <div key={m.id} className="flex justify-between gap-2 border-b py-1"><span className="truncate">{m.name}</span><span className={cn(hit ? 'text-green-500' : 'text-destructive')}>{hit ? '✓ ' + t('project.found') : '✕ ' + t('project.missing')}</span></div>
+        <div className="grid max-h-[50dvh] gap-1 overflow-y-auto text-sm">
+          {needed.map((m) => { const hit = files.has(m.id); return (
+            <div key={m.id} data-found={hit} className="flex justify-between gap-2 border-b py-1"><span className="truncate">{m.name}</span><span className={cn('shrink-0', hit ? 'text-green-500' : 'text-destructive')}>{hit ? '✓ ' + t('project.found') : '✕ ' + t('project.missing')}</span></div>
           ); })}
         </div>
-        <input ref={fileInput} type="file" multiple hidden onChange={async (e) => { const added = await importFiles([...(e.target.files || [])]); const next = new Map(current); for (const m of needed) { const hit = added.find((x) => x.name === m.name); if (hit) next.set(m.id, hit); } setMatches(next); e.target.value = ''; }} />
+        <input ref={fileInput} id="relinkInput" type="file" multiple hidden onChange={(e) => { choose([...(e.target.files || [])]); e.target.value = ''; }} />
         <DialogFooter>
-          <Button variant="outline" onClick={() => fileInput.current?.click()}>{t('project.chooseFiles')}</Button>
-          <Button onClick={load}>{t('project.load')}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>{t('project.chooseFiles')}</Button>
+          <Button id="btnLoadProject" disabled={busy} onClick={() => void load()}>{t('project.load')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

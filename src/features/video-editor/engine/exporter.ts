@@ -1,5 +1,6 @@
-// ===================== Export (MediaRecorder: canvas + mixed audio) =====================
+// ===================== Export: frame by frame where the browser can (offline.ts), recorded with MediaRecorder where it cannot =====================
 import { fixWebmDuration } from './webm-fix';
+import { ensureFonts } from './fonts';
 import type { Player } from './player';
 import type { Store } from './state';
 import type { ExportFormat, ExportOptions, ExportProgress, ExportResult } from './types';
@@ -47,6 +48,19 @@ export class Exporter {
     const chunks: Blob[] = [];
     try {
       player.pause();
+      await ensureFonts(store.project.clips.filter((c) => c.kind === 'text').map((c) => c.fontFamily));
+      if (!opts.realtime) {
+        try {
+          player.exporting = true;
+          const { renderFast } = await import('./offline');
+          const blob = await renderFast(player, store, opts, (p) => onProgress?.(p), () => this._cancel);
+          return { blob, ext: opts.format.ext, duration };
+        } catch (e) {
+          if (this._cancel) throw new Error('cancelled', { cause: e });
+          console.warn('[veditor] fast export is not possible here, recording in real time instead:', e);
+          player.exporting = false;
+        }
+      }
       await player.resumeAudio();
       await player.prepare();
       player.seek(0);
@@ -78,7 +92,7 @@ export class Exporter {
           const off = player.on('ended', () => { off(); res(); });
           timer = setInterval(() => {
             const t = player.currentTime;
-            onProgress && onProgress({ time: Math.min(t, duration), duration, progress: Math.min(1, t / duration) });
+            onProgress && onProgress({ time: Math.min(t, duration), duration, progress: Math.min(1, t / duration), realtime: true });
             if (this._cancel) { off(); res(); }
           }, 200);
         }),
@@ -94,7 +108,7 @@ export class Exporter {
       let blob = new Blob(chunks, { type: opts.format.mime.split(';')[0] });
       const realDuration = Math.min(duration, (performance.now() - started) / 1000);
       if (opts.format.ext === 'webm' || opts.format.ext === 'weba') blob = await fixWebmDuration(blob, realDuration);
-      return { blob, ext: opts.format.ext, duration: realDuration };
+      return { blob, ext: opts.format.ext, duration: realDuration, realtime: true };
     } finally {
       clearInterval(timer);
       try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch { /* ignore */ }

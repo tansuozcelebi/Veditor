@@ -17,7 +17,7 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 
 > English summary: Veditor is a browser-only multi-track video editor built with React 19, TypeScript, Vite,
 > Tailwind v4 and shadcn/ui. It composites several video layers (full-frame or picture-in-picture), mixes multiple
-> audio tracks with volume/fades, records voice-overs, adds text layers and clip transitions, and exports via
+> audio tracks with volume/fades, records voice-overs, adds text and magnifier layers, crop/rotate, blend modes, colour effects, keyframe animation and clip transitions, and exports via
 > `MediaRecorder` (WebM VP9/VP8 + Opus, or MP4 where supported). The editor ships as a self-contained feature
 > module (`src/features/video-editor`) that can be mounted as a route inside any shadcn-based host app.
 
@@ -28,17 +28,41 @@ kopyalanıp takılabilir. Ayrıntılar için [Başka bir uygulamaya entegrasyon]
 | Alan | Özellik |
 | --- | --- |
 | **Çok kanallı oynatıcı** | Sınırsız video ve ses kanalı. Video kanalları katman olarak (üstteki kanal öne) Canvas üzerinde birleştirilir; **Kanal Izgarası** modu tüm kanalları yan yana gösterir. Web Audio API ile tüm kanallar aynı anda miks edilir. |
-| **Medya** | Video, ses ve görsel içe aktarma (sürükle-bırak veya dosya seçici). Küçük resimler, dalga formu, süre/çözünürlük analizi. |
+| **Medya** | **İçe Aktarılan Medya** paneli: video, ses ve görsel içe aktarma (sürükle-bırak veya dosya seçici); **Ses Dosyası** düğmesi yalnızca ses seçiciyi açar, böylece telefonda cihazdaki müzik ve ses kayıtlarına ulaşılır. Küçük resimler, dalga formu, süre/çözünürlük analizi. |
 | **Düzenleme** | Sürükleyerek taşıma (kanallar arası dahil), uçlardan kırpma, oynatma kafasında bölme (**S**), çoğaltma, silme, yapışma (snap), çakışma engelleme, geri al / yeniden yap (100 adım), sağ tık menüsü. |
 | **Ses ekleme** | Ses dosyası ekleme, **mikrofonla seslendirme kaydı** (zaman çizelgesi oynatılırken), video klibin **sesini ayrı kanala kopyalama**, klip ve kanal bazında ses seviyesi, sessiz, solo, fade-in / fade-out. |
-| **Görüntü** | Klip başına opaklık, sığdırma modu (sığdır/kapla/esnet), ölçek ve konum; hazır **PiP** (resim içinde resim) ve yarım ekran yerleşimleri. |
-| **Geçiş efektleri** | Klip başına giriş/çıkış geçişi: çapraz erime, sola/sağa/yukarı/aşağı kaydırma, yakınlaşma, sola/sağa silme, bulanıklık. Bitişik önceki klip varsa iki klip harmanlanır (önceki klip uzatılır, sesler çapraz geçer); yoksa klip alttaki katmandan belirir. |
-| **Yazı katmanı** | Video kanallarına yazı klipleri (**T** tuşu veya "Yazı Ekle"): çok satırlı metin, yazı tipi, boyut, renk, kalın/italik, hizalama, arka plan kutusu, kontur, gölge, satır aralığı; konum/ölçek/opaklık ve geçişler tüm kliplerde olduğu gibi çalışır. |
+| **Görüntü** | Klip ve **katman (kanal) başına opaklık**, sığdırma modu (sığdır/kapla/esnet), ölçek ve konum; seçili katman **önizlemede sürüklenerek taşınır, köşelerinden boyutlandırılır** (fare ve dokunmatik); hazır **PiP** ve yarım ekran yerleşimleri. |
+| **Geçiş efektleri** | Klip başına giriş/çıkış geçişi, 31 tür: çapraz erime, siyaha/beyaza geçiş, kaydırma, itme (push), açığa çıkarma (reveal), dört yönde silme, kapı (barn door), daire (iris), elmas, saat, jaluzi, yakınlaş/uzaklaş, çapraz zoom, döndür, çevir (flip), bulanıklık, pikselleştir. Zaman çizelgesinde bitişik iki klip arasındaki işaretle geçiş doğrudan açılır. Bitişik önceki klip varsa iki klip harmanlanır (önceki klip uzatılır, sesler çapraz geçer); yoksa klip alttaki katmandan belirir. |
+| **Yazı katmanı** | Video kanallarına yazı klipleri (**T** tuşu veya "Yazı Ekle"): çok satırlı metin, **yazı tipi seçimi** (sistem yazı tipleri + Google Fonts, kendi TTF/OTF/WOFF dosyanızı yükleme, önizleme), boyut, **renk** (renk seçici + hazır renkler), kalın/italik, hizalama, harf ve satır aralığı, arka plan kutusu, kontur, **gölge** (renk, opaklık, yumuşaklık, X/Y kayması), **yansıma** (opaklık, uzunluk, boşluk); konum/ölçek/opaklık ve geçişler tüm kliplerde olduğu gibi çalışır. |
+| **Kırp, döndür, çevir** | Video/görsel katmanlarında **kırpma** (dört kenar; Özellikler panelinden ya da önizlemede kırpma modunda kenar/köşe tutamaçlarıyla), "kırpılanı ekrana sığdır" ile kırpılan bölgeyi ölçekleyip ortalama, **döndürme** (önizlemedeki yuvarlak tutamaç, Shift ile 15° adım, ±90° düğmeleri) ve yatay/dikey **çevirme**. Döndürme yazı ve büyüteç katmanlarında da çalışır. |
+| **Efektler** | After Effects tarzı **karışım modları** (Çarp, Ekran, Kaplama, Fark, Renk… 16 mod), parlaklık, kontrast, doygunluk, ton, bulanıklık, sepya, siyah-beyaz ve hazır görünümler (Siyah-beyaz, Sepya, Canlı, Soluk, Soğuk, Sıcak). |
+| **Keyframe animasyonu** | Konum, ölçek, döndürme ve opaklık için keyframe'ler: "Animasyonu başlat" ile açılır, açıkken yapılan her değişiklik (panelden veya önizlemede sürükleyerek) oynatma kafasında keyframe oluşturur; geçiş eğrileri (doğrusal, Easy Ease, yavaş başla/bitir, tut), önceki/sonraki keyframe'e atlama, zaman çizelgesinde elmas işaretleri ve hazır hareketler (Ken Burns yakınlaş/uzaklaş, sola/sağa kaydır, dönerek gel, zıplayarak gel). |
+| **Büyüteç katmanı** | "Büyüteç" düğmesiyle eklenen katman, altındaki tüm katmanları mercek içinde büyütür: büyütme oranı, mercek boyutu, şekil (daire, yuvarlak köşeli, kare), çerçeve rengi/kalınlığı ve gölge; önizlemede taşınır, keyframe'le hareket ettirilebilir. |
+| **Renk düzenleme (Lumetri)** | Video/görsel katmanlarında GPU (WebGL2) üzerinde çalışan renk paneli: **Temel düzeltme** (sıcaklık, tint, pozlama, kontrast, parlak alanlar, gölgeler, beyazlar, siyahlar, doygunluk), **Yaratıcı** (canlılık, solmuş film, yaratıcı doygunluk, gölge/parlak alan tonlama) ve **Vinyet** (miktar, orta nokta, yuvarlaklık, yumuşaklık); **Eğriler**: ana + kırmızı/yeşil/mavi RGB eğrileri, grafiğe tıklayıp nokta ekleme, sürükleme, çift tıkla silme (monoton kübik, taşma yok) ve 8 hazır eğri; her bölüm ayrı açılıp kapanır, 13 hazır görünüm. Matematik FilmCraft'tan uyarlandı (aşağıya bakın). |
+| **Ses efektleri** | Ses içeren her klipte: alçak/yüksek kesme filtreleri, 3 bantlı EQ (bas, ayarlanabilir orta, tiz), kompresör (eşik, oran, atak, bırakma, kazanç), yankı (süre, tekrar, miktar), reverb (süre, miktar) ve pan; 12 hazır ayar (ses netliği, podcast, telefon, radyo, salon…). Önizlemede ve dışa aktarımda aynı duyulur. |
+| **Scope ve ses ölçer** | Ayrı panel: dalga formu (luma), RGB parade, vektörskop (renk hedefleri ve ten çizgisi) ve histogram; karışımın **EBU R128 / BS.1770** ses yüksekliği: anlık, kısa süreli ve entegre LUFS, sol/sağ tepe, hedef seçimi (−14 YouTube/Spotify, −16, −23 yayın, −24). |
+| **İşaretçiler** | **M** ile oynatma kafasına işaretçi, cetvelde renkli bayrak ve ad; tıklayınca seçilir, Özellikler panelinde ad/renk/süre/not düzenlenir, **Shift+M** / **Ctrl+Shift+M** ile sonraki/önceki; tüm işaretçiler **CSV** olarak dışa aktarılır. |
+| **Ripple düzenleme** | **Ripple Sil** (Shift+Delete: silinen klibin boşluğu kapanır), **Boşluğu Kapat**, **Q / W** ile oynatma kafasına kadar ripple kırpma, **Ctrl+K** ile tüm kanallarda kesme. |
+| **Üç noktalı düzenleme** | Import Oynatıcı'da **I / O** ile giriş/çıkış işaretlenir; **Ekle** (`,`) aralığı oynatma kafasına yerleştirip sonrasını tüm açık kanallarda iter, **Üzerine yaz** (`.`) hedef kanaldakinin yerine koyar. Zaman çizelgesinde de I / O işaretlenir (son kullanılan monitöre göre); her iki In/Out varsa süreyi zaman çizelgesi aralığı belirler. **Kaldır** (`;`) aralığı boşluk bırakarak, **Çıkar** (`'`) boşluğu kapatarak siler; Alt+X işaretleri temizler. Her düzenleme tek Geri Al adımıdır. |
+| **Otomatik kayıt ve kurtarma** | Her değişiklikten yaklaşık 1 sn sonra proje ve medya dosyaları tarayıcının IndexedDB deposuna yazılır (üst çubukta "Otomatik kaydedildi 12:03"); sekme kapanır, çöker ya da sayfa yenilenirse bir sonraki açılışta "Son oturum bulundu – Geri yükle" bandı çıkar. Özellikler panelinden kapatılabilir veya kayıtlı oturum silinebilir; hiçbir şey sunucuya gönderilmez. |
+| **Hız ve hız eğrisi** | 0,1×–10× hız, ses perdesini koruma, 6 hazır hız eğrisi (montaj, kahraman anı, mermi, atlama, hızlı giriş/çıkış). Süre değişince kanaldaki sonraki klipler birlikte kayar; bölünen ve kırpılan parçalar aynı kareleri gösterir. **Ters oynat** klibin kullanılan bölümünü ffmpeg.wasm ile ters yazar (uzun kliplerde önce bölmek gerekir); **Kareyi dondur** oynatma kafasındaki kareyi 3 sn tutar. |
+| **Tuval ve en-boy oranı** | Önizlemenin altından 16:9, 9:16, 1:1, 4:5, 4:3, 21:9; kareyi doldurmayan görüntünün arkasında bulanık kopyası veya düz renk. |
+| **Video efektleri, yeşil perde, maske** | 14 hareketli efekt (glitch, RGB ayrışma, VHS, gren, eski film, sarsıntı, ritmik zoom, flaş, ışık sızması, dalga, ayna, kaleydoskop, mozaik, neon), renk benzerliği/kenar/taşma ayarlı chroma key, 6 maske şekli (yumuşak kenar, ters çevirme). WebGL2 gerekir; önizleme ve dışa aktarım aynıdır. |
+| **Yazı animasyonu ve çıkartmalar** | 8 giriş, 6 çıkış, 7 sürekli animasyon (daktilo, kelime kelime, harf harf, dalga, gökkuşağı, karaoke kelime vurgusu…), 8 tek tıkla yazı stili, 48 emoji çıkartması. |
+| **Ritim işaretleme** | Klibin sesindeki vuruşları bulup zaman çizelgesine işaretçi koyar; klipler işaretçilere yapışır. |
+| **Altyazı (SRT / WebVTT)** | "Altyazı" düğmesiyle SRT veya VTT dosyası yeni bir altyazı kanalına (her satır bir yazı klibi, altyazı biçiminde) aktarılır; bir kanalın yazı klipleri Özellikler panelinden SRT veya WebVTT olarak dışa aktarılır. Dışa aktarılan videoya yakılmış olarak çıkar. |
+| **Otomatik altyazı** | "Oto. altyazı" düğmesi konuşmayı yazıya döker (21 dil) ve kelime zamanlı altyazı olarak ekler: karaoke, sosyal veya klasik görünüm. Whisper modeli (41 / 77 / 249 MB) ilk kullanımda indirilir ve WebAssembly ile tarayıcıda çalışır; ses cihazdan çıkmaz. Türkçe için "büyük" model önerilir; özel adlar elle düzeltme isteyebilir. |
+| **Şarkı sözü** | Yapıştırılan ya da dosyadan (LRC, TXT, SRT, VTT) alınan sözler şarkıyla eşlenir: dosyadaki zamanlarla, tanınan kelimelerle hizalanarak otomatik veya şarkı çalarken dokunarak. Altyazı kanalının tamamı ±0,1 / ±0,5 sn kaydırılabilir. Otomatik altyazı gibi, yalnızca kitaplıkta duran bir mp3 ile de çalışır. |
+| **50 şablon** | Sosyal medya, iş, kutlama, gezi ve eğitim için hazır kurgular (9:16, 1:1, 4:5, 16:9, 21:9). Fotoğraf ve videolar kareleri sırayla doldurur, yazılar ve müzik değiştirilir, canlı önizlenir; sonuç tek Geri Al adımıyla eklenen normal bir projedir. |
+| **Öğretici ve Yardım** | İlk açılışta 9 adımlık tur (Geç, Esc, noktalarla atlama); **Yardım** düğmesinde rehber, kısayollar, Hakkında ve turu yeniden başlatma. |
 | **Dışa aktarma** | WebM (VP9/VP8 + Opus) ya da tarayıcı destekliyorsa MP4 (H.264 + AAC); yalnızca ses (Opus / AAC). Çözünürlük (1080p, 720p, 4K, dikey, kare, özel), kare hızı, bit hızı, ilerleme çubuğu, önizleme ve indirme. WebM çıktısına süre bilgisi otomatik eklenir. |
-| **Dockable paneller** | Medya, Önizleme, Özellikler, Kaynak Oynatıcı ve Zaman Çizelgesi birer panel: sekmesinden tutup başka bir kenara sürüklenebilir, üst üste sekme hâline getirilebilir, kenarlarından boyutlandırılabilir, kapatılıp **Yerleşim** menüsünden geri açılabilir. Düzen tarayıcıda saklanır, menü geçişlerinde ve yeniden açılışta korunur; tek tıkla varsayılana dönülür. |
+| **Dockable paneller** | İçe Aktarılan Medya, Composer / Editör, Özellikler, Import Oynatıcı ve Zaman Çizelgesi birer panel: sekmesinden tutup başka bir kenara sürüklenebilir, üst üste sekme hâline getirilebilir, kenarlarından boyutlandırılabilir, kapatılıp **Yerleşim** menüsünden geri açılabilir. Düzen tarayıcıda saklanır, menü geçişlerinde ve yeniden açılışta korunur; tek tıkla varsayılana dönülür. |
 | **Kaynak oynatıcı** | Ayarların altındaki ikinci oynatıcı: seçilen, içe aktarılan ya da üzerine sürükleyip bıraktığınız klibi tek başına, kendi kontrolleriyle oynatır ve **Ekle** ile oynatma kafasına yerleştirir. Zaman çizelgesi oynarken sesler çakışmaz; hangisi başlarsa diğeri durur. |
-| **Canlı TV (Oynatıcı)** | `iptv-org` listesinden binlerce açık yayın: arama, grup / kategori / ülke / **dil** filtresi, sıralama, favoriler (tarayıcıda kalıcı), son izlenenler, yetişkin içeriği gizleme. HLS yayınları hls.js ile oynatılır; **ekran paylaşımı** ve **yayın/ekran kaydı** vardır, kayıt tek tıkla editöre aktarılır. |
-| **Proje** | Proje ayarları (çözünürlük, FPS, arka plan), proje dosyasını JSON olarak kaydetme / açma (medya dosyaları yeniden eşleştirilir), TR / EN arayüz. |
+| **Canlı TV (Oynatıcı)** | `iptv-org` listesinden binlerce açık yayın: arama, grup / kategori / ülke / **dil** filtresi, sıralama, favoriler (tarayıcıda kalıcı), son izlenenler, yetişkin içeriği gizleme. HLS yayınları hls.js ile oynatılır; **ekran paylaşımı** ve **yayın/ekran kaydı** vardır; kayıt her zaman **.mp4** olarak verilir (MPEG-TS/WebM kayıtlar tarayıcıda kayıpsız MP4'e aktarılır, gerekirse H.264/AAC'ye dönüştürülür; orijinali de indirilebilir) ve tek tıkla editöre aktarılır. |
+| **Dünya görünümü** | `/player` açılışında three.js ile çizilen dünya: gerçek güneş konumuna göre gece/gündüz, bulut, atmosfer. TV (kırmızı) ve radyo (yeşil) kanalları ülkelerinde birer nokta; fare / parmak ile döndürülür, seçilen kanal açılır, açılmayan kaldırılır. |
+| **Kayıt güvenliği** | Biten her kayıt tarayıcıda saklanır (**Kayıtlarım**). "Editörde aç" dolu bir projede sorar: sonuna ekle ya da projeyi saklayıp yeni projede aç (**Kayıtlı projeler**). |
+| **Mobil** | 900 px altındaki ekranlarda önizleme üstte, Zaman Çizelgesi / Özellikler / Medya / Kaynak Oynatıcı sekmeler hâlinde; menü alt çubuğa iner, düğmeler simgeye küçülür. |
+| **Proje** | Proje ayarları (çözünürlük, FPS, arka plan), projeyi medyası ve yazı tipleriyle tek `.veditor` dosyasına kaydetme (başka cihazda oynatma kafası, yakınlaştırma, seçim ve işaretlere kadar kaldığı yerden açılır) ya da yalnızca düzenlemeyi `.json` olarak kaydetme, TR / EN arayüz. |
 
 ## Çalıştırma
 
@@ -59,11 +83,12 @@ MediaRecorder desteği kısıtlıdır. Node 20+ gerekir.
 2. Medya kartındaki **＋** ile oynatma kafasına ekleyin, çift tıklayın ya da doğrudan istediğiniz kanala sürükleyin.
    Ses dosyaları otomatik olarak ses kanalına gider; video bir ses kanalına bırakılırsa yalnızca sesi kullanılır.
 3. Klipleri sürükleyin, uçlarından kırpın, **S** ile bölün. Sağ tık menüsünde tüm işlemler vardır.
-4. Bir klibi seçince **Özellikler** panelinde ses, fade, opaklık, ölçek, konum, geçişler ve yazı ayarları görünür.
+4. Bir klibi seçince **Özellikler** panelinde ses, fade, opaklık, ölçek, konum, kırpma/döndürme, efektler, keyframe animasyonu, geçişler ve yazı/büyüteç ayarları görünür.
    Seçtiğiniz medya aynı anda soldaki **Kaynak Oynatıcı**'da açılır; oradan izleyip **Ekle** ile zaman çizelgesine koyabilirsiniz.
 5. **Ses Kaydet** ile mikrofondan seslendirme kaydedin; kayıt oynatma kafasından başlar ve durdurunca ses kanalına eklenir.
-6. **Dışa Aktar** ile biçim, çözünürlük, FPS ve kaliteyi seçip başlatın. Dışa aktarma gerçek zamanlı çalışır
-   (5 dakikalık proje ≈ 5 dakika); sekmeyi ön planda tutun.
+6. **Dışa Aktar**'a basın; bir boyut (480p … 4K) seçin; video hazırlanır ve bitince kendiliğinden iner. Biçim, FPS ve kalite aynı penceredeki listelerdedir.
+   Tarayıcı WebCodecs destekliyorsa kareler gerçek zamandan bağımsız işlenir (`engine/offline.ts`, mediabunny); desteklemiyorsa video oynatılarak
+   kaydedilir ve videonun süresi kadar sürer.
 
 ### Canlı TV (Oynatıcı sayfası)
 
@@ -73,7 +98,15 @@ yetişkin işareti, logo) verir. İkisi `tvg-id` üzerinden eşleştirilir.
 
 - **Arama** ad, ülke, kategori ve dil üzerinde birlikte çalışır (birden çok kelime yazılabilir).
 - **Filtreler:** Grup (listenin kendi `group-title` değeri), Kategori, Ülke ve **Dil**. Her seçenek
-  yanında kaç kanal olduğunu gösterir. **Yetişkin içeriği gizle** varsayılan olarak açıktır.
+  yanında kaç kanal olduğunu gösterir. **Yetişkin içeriği gizle** her açılışta yeniden açılır; diğer
+  bütün ayarlar (filtre, sıralama, ses, görünüm, panel genişliği) son bırakıldığı gibidir.
+- **Dünya:** ülkeye tıklayınca o ülke seçilir, noktaya tıklayınca kanal açılır. Listeler kanalın ülke
+  içindeki yerini vermez; konum bildiren radyolar dışında noktalar ülkeye eşit dağıtılır. "Açılmayanları
+  otomatik bul" açıkken seçilen ülkenin en çok 300 TV kanalı arka planda denenir. `http://` yayınlar
+  güvenli sayfada açılamadığından gizlenir.
+- **Radyo:** [radio-browser.info](https://www.radio-browser.info/) dizininden en çok dinlenen 3000
+  istasyon; ülke seçilince o ülkenin tümü.
+- **Liste / kart görünümü:** kart boyutu, sütun sayısı, bilgi satırı ve panel genişliği ayarlanabilir.
 - **Sıralama:** ad A→Z / Z→A, gruba göre, ülkeye göre, **son izlenenler**, liste sırası.
 - **Favoriler:** satırdaki yıldız; "Yalnızca favoriler" ile süzülür. Favoriler ve son izlenenler
   tarayıcıda (`localStorage`) kalır, liste yenilense de kaybolmaz.
@@ -82,14 +115,15 @@ yetişkin işareti, logo) verir. İkisi `tvg-id` üzerinden eşleştirilir.
 - **Ekran paylaşımı:** "Ekran Paylaş" ile ekranınız/pencereniz oynatıcıya alınır (tarayıcının kendi
   seçicisi çıkar). Paylaşımı tarayıcıdan durdurduğunuzda kanal geri gelir.
 - **Kayıt:** "Kaydet" o an ekranda olanı (kanal ya da paylaşılan ekran) WebM olarak kaydeder;
-  süre bilgisi dosyaya yazılır, böylece kayıt sarılabilir ve **Editörde aç** ile tek tıkla video
+  biten kayıt **Kayıtlarım**'da saklanır, kayıt sürerken sayfadan çıkılırsa da kaybolmaz; süre bilgisi dosyaya yazılır, böylece kayıt sarılabilir ve **Editörde aç** ile tek tıkla video
   editörüne medya olarak eklenir.
 - **Kendi listeniz:** `/player?playlist=<m3u adresi>&api=<iptv-org api adresi>` ile başka bir liste
-  yüklenebilir (`api` boş bırakılırsa yalnızca listenin kendi grupları kullanılır).
-- **Telefonda:** oynatıcı üstte 16:9 bir şerit olur, kalan yüksekliğin tamamını kanal listesi alır.
-  Arama kutusu her zaman görünür; grup/kategori/ülke/dil filtreleri ile sıralama başlıktaki
-  **☰ menü düğmesinin** altına katlanır (açıkken de liste altta kaydırılabilir kalır). Katlanmış
-  hâldeyken etkin bir filtre varsa düğmede kırmızı bir nokta belirir.
+  yüklenebilir (`&radio=<radio-browser adresi>` radyoları da ekler; `api` boş bırakılırsa yalnızca listenin kendi grupları kullanılır).
+- **Telefonda:** menü akordiyondur: **Filtreler** ve **Kanallar** bölümlerinden biri açılınca diğeri
+  kapanır, **Canlı TV** başlığı menünün tamamını katlar ve yerini dünya / video doldurur. Seçilen kanal
+  tam ekran açılır (Filtreler > "Kanalı tam ekran aç" ile kapatılabilir).
+- **Tam ekran:** önceki / sonraki kanal, dünya, ses ve çıkış düğmeleri ekrandadır; birkaç saniye sonra
+  gizlenir, dokununca geri gelir. Yalnızca `<video>` için tam ekran veren iPhone'da oynatıcı sayfayı kaplar.
 
 Liste birkaç MB'tır; ilk yüklemeden sonra IndexedDB'de 12 saat saklanır, sağ üstteki yenile
 düğmesiyle tazelenir.
@@ -178,9 +212,25 @@ src/features/video-editor/         ▶ ÖZELLİK MODÜLÜ (host uygulamaya kopya
   engine/serverTranscode.ts        Sunucuda dönüştürme istemcisi (yükle → sorgula → indir), sağlık yoklaması
   engine/diagnostics.ts            Konsol ortam raporu ve içe aktarma izi
   engine/csp.ts                    Güvenlik politikası ihlallerinin kaydı
-  engine/player.ts                 Oynatma motoru: AudioContext saati, Web Audio miks grafı, Canvas kompozit, geçişler, yazı
+  engine/player.ts                 Oynatma motoru: AudioContext saati, Web Audio miks grafı, Canvas kompozit, geçişler, yazı, kırpma/döndürme, efektler, büyüteç
+  engine/keyframes.ts              Keyframe animasyonu: ara değerleme, otomatik keyframe, hazır hareketler
+  engine/grade.ts                  Renk düzenleme (WebGL2, FilmCraft Lumetri hesaplarından uyarlandı)
+  engine/loudness.ts               EBU R128 / BS.1770 ses yüksekliği ölçümü
+  engine/audiofx.ts                Klip ses efektleri zinciri (Web Audio)
+  engine/autosave.ts               Otomatik kayıt ve kurtarma (IndexedDB)
+  engine/speed.ts                  Hız ve hız eğrisi: klip zamanı ↔ kaynak zamanı
+  engine/reverse.ts                Ters oynatma (ffmpeg.wasm)
+  engine/pixelfx.ts                Video efektleri, chroma key ve maskeler (WebGL2)
+  engine/textanim.ts               Yazı animasyonları, stiller ve çıkartmalar
+  engine/beats.ts                  Vuruş bulma
+  engine/captions.ts               SRT / WebVTT okuma ve yazma
+  engine/lyrics.ts                 Şarkı sözü: LRC okuma, duyulan kelimelerle hizalama
+  engine/projectfile.ts            .veditor dosyası: proje, medya ve yazı tipleri bir arada
+  engine/view.ts                   Oynatma kafası, yakınlaştırma, seçim ve işaretler
   engine/timeline.ts               Zaman çizelgesi DOM motoru (cetvel, sürükleme/kırpma/yapışma) – React ref ile sarılır
-  engine/exporter.ts               MediaRecorder tabanlı dışa aktarma
+  engine/exporter.ts               Dışa aktarma: hızlı yol, olmazsa MediaRecorder
+  engine/offline.ts                Kare kare hızlı dışa aktarma (WebCodecs)
+  engine/mediafile.ts              Dosyadan doğrudan kare ve ses okuma
   engine/webm-fix.ts               WebM çıktısına Duration alanı ekleyen EBML yamalayıcı
   engine/i18n.ts                   TR / EN çeviriler
 public/api/convert.php             Sunucu tarafı dönüştürme uç noktası (PHP + ffmpeg, işler halinde)
@@ -256,6 +306,18 @@ değişkenleri, `@/` takma adı), lucide-react ikonları, react-router. Adımlar
 Host uygulamanın `package.json` ve `components.json` dosyaları paylaşılırsa bileşen sürümleri ve takma adlar
 birebir hizalanabilir.
 
+## Arama motorları ve yapay zekâ asistanları
+
+`npm run build`, `vite build` ardından `scripts/prerender.mjs` çalıştırır: `/`, `/en`, `/templates`, `/help`, `/about` ve
+`/player` için kendi başlığı, açıklaması, canonical adresi, JSON-LD verisi ve metni olan statik HTML ile `sitemap.xml`,
+`robots.txt`, `llms.txt` ve `llms-full.txt` yazar. Sayfa listesi `src/app/seo.ts`, yardım metinleri
+`src/features/video-editor/engine/help.ts` içindedir.
+
+| Derleme değişkeni | Anlamı |
+| --- | --- |
+| `VITE_SITE_URL` | Sitenin açık adresi (varsayılan `https://veditor.krea.tr`) |
+| `VITE_GSC_VERIFICATION` | İsteğe bağlı: Google Search Console "HTML etiketi" kodu |
+
 ## Test ve CI
 
 ```bash
@@ -263,7 +325,7 @@ npm install
 npx playwright install chromium
 npm run lint          # ESLint (typescript-eslint, react-hooks, react-refresh)
 npm run build         # tsc + vite build
-npm test              # Playwright duman testi (dist/ üzerinden)
+npm test              # Playwright testleri (dist/ üzerinden): smoke, effects, site
 ```
 
 Aynı adımlar GitHub Actions üzerinde her push ve pull request için otomatik çalışır (`.github/workflows/ci.yml`);
@@ -473,8 +535,23 @@ türlerini ayarlar; hedef klasör bu uygulamaya ayrılmış olmalıdır.
 
 - Dışa aktarma gerçek zamanlıdır (MediaRecorder); arka plandaki sekmelerde kare üretimi durur.
 - MP4 çıktısı yalnızca tarayıcı `MediaRecorder` ile `video/mp4` destekliyorsa listelenir (Chrome 126+ birçok platformda destekler).
-- Proje dosyası medya içermez; açarken dosyalar ada göre yeniden eşleştirilir.
+- Tarayıcı, seçilen bir dosyanın bilgisayardaki tam yolunu sayfaya vermez. Bu yüzden `.veditor` dosyası medyanın kendisini taşır; `.json` dosyası ise medyayı kitaplıkta ve tarayıcı deposunda ad ve boyutla arar, bulamadığını sorar.
 - Hız değiştirme (yavaş/hızlı çekim) bu sürümde yoktur.
+
+## Teşekkür: dünya görünümü
+
+Dünya dokuları: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0; three.js
+örneklerinden alınıp küçültülerek WebP'ye çevrildi). Ülke sınırları: [Natural Earth](https://www.naturalearthdata.com/)
+(kamu malı; world-atlas). Radyo dizini: [radio-browser.info](https://www.radio-browser.info/).
+
+## Teşekkür: FilmCraft
+
+Renk düzenleme ve eğriler, ses efektleri, üç noktalı düzenleme, otomatik kayıt, scope'lar, ses yüksekliği ölçümü, işaretçiler, ripple düzenleme ve altyazı içe/dışa
+aktarma, [FilmCraft](https://github.com/storytold/filmcraft)'tan (ArtCraft ekibi; MIT veya Apache-2.0
+lisanslı, Rust ile yazılmış açık kaynak profesyonel video editörü) örnek alınarak eklendi. Renk
+düzenleme shader'ı FilmCraft'ın `crates/render/src/effects.rs` içindeki Lumetri hesaplarından,
+hazır renk görünümleri `crates/render/src/lumetri_presets.rs` değerlerinden uyarlanmıştır
+(Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors, MIT License – lisans metni: [`licenses/filmcraft-MIT.txt`](licenses/filmcraft-MIT.txt)).
 
 ## Lisans
 
