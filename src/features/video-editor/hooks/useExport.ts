@@ -7,16 +7,25 @@ import { formatBytes, formatTime } from '../engine/state';
 import type { ExportResult } from '../engine/types';
 
 const KEY = 'veditor.export';
-/** Format, quality and sound are a matter of habit and are remembered; size and frame rate belong to the project unless changed. */
-export interface ExportSettings { mime: string; quality: number; mute: boolean; size: { w: number; h: number } | null; fps: number | null }
+/** Format, quality and sound are a matter of habit and are remembered; the frame rate belongs to the project unless changed. */
+export interface ExportSettings { mime: string; quality: number; mute: boolean; fps: number | null }
+export interface ExportSize { w: number; h: number; /** Its shorter side: 720, 1080 … */ short: number }
 function remembered(): ExportSettings {
-  const base: ExportSettings = { mime: '', quality: 6000000, mute: false, size: null, fps: null };
+  const base: ExportSettings = { mime: '', quality: 6000000, mute: false, fps: null };
   try { const { mime, quality, mute } = { ...base, ...JSON.parse(localStorage.getItem(KEY) || '{}') } as ExportSettings; return { ...base, mime, quality, mute }; } catch { return base; }
 }
 
-export type ExportState = { state: 'running'; ratio: number; text: string; about: string } | { state: 'failed'; text: string };
+export type ExportState = { state: 'running'; realtime: boolean; ratio: number; text: string; about: string } | { state: 'failed'; text: string };
 
-/** Export in one press: it starts at once with the settings in force, and the finished file downloads by itself. */
+/** The project's shape in the usual sizes, its own among them. Encoders take even numbers only. */
+export function exportSizes(w: number, h: number): ExportSize[] {
+  const own = Math.min(w, h), even = (v: number) => Math.round(v / 2) * 2;
+  return [...new Set([480, 720, 1080, 2160, own])].sort((a, b) => a - b).map((short) => ({ short, w: even((w * short) / own), h: even((h * short) / own) }));
+}
+/** The quality setting is the bit rate at 1080p; other sizes get their share. */
+export const bitrateFor = (quality: number, s: { w: number; h: number }) => Math.round(quality * Math.pow((s.w * s.h) / (1920 * 1080), 0.75));
+
+/** Picking a size starts the export; the finished file downloads by itself. */
 export function useExport(onExported?: (r: ExportResult, fileName: string) => void) {
   const { store, exporter } = useEditor();
   const { t } = useI18n();
@@ -31,18 +40,22 @@ export function useExport(onExported?: (r: ExportResult, fileName: string) => vo
     setSettings(next);
     try { localStorage.setItem(KEY, JSON.stringify({ mime: next.mime, quality: next.quality, mute: next.mute })); } catch { /* private mode */ }
   };
-  const start = async () => {
+  const start = async (size?: ExportSize) => {
     if (busy.current) return;
     if (!format) { toast.error(t('export.noSupport')); return; }
     if (store.projectDuration() <= 0) { toast.error(t('export.empty')); return; }
     busy.current = true;
     const p = store.project, before = { width: p.width, height: p.height }, fps = settings.fps ?? p.fps;
-    if (settings.size) { p.width = settings.size.w; p.height = settings.size.h; }
+    if (size && format.video) { p.width = size.w; p.height = size.h; }
     const about = [format.label, ...(format.video ? [`${p.width}×${p.height}`, `${fps} FPS`] : [])].join(' · ');
-    setStatus({ state: 'running', ratio: 0, text: t('export.progress', { p: 0, t: formatTime(0, { ms: false }), d: formatTime(store.projectDuration(), { ms: false }) }), about });
+    const began = performance.now();
+    // a phone that goes to sleep stops working on the file
+    const awake = await navigator.wakeLock?.request('screen').catch(() => null);
+    setStatus({ state: 'running', realtime: false, ratio: 0, text: t('export.progress', { p: 0, t: formatTime(0, { ms: false }), d: formatTime(store.projectDuration(), { ms: false }) }), about });
     try {
-      const out = await exporter.run({ format, fps, videoBitrate: settings.quality, audioBitrate: 192000, muteMonitor: settings.mute }, ({ time, duration, progress }) => {
-        setStatus({ state: 'running', ratio: progress, about, text: progress >= 1 ? t('export.finalizing') : t('export.progress', { p: Math.round(progress * 100), t: formatTime(time, { ms: false }), d: formatTime(duration, { ms: false }) }) });
+      const out = await exporter.run({ format, fps, videoBitrate: bitrateFor(settings.quality, { w: p.width, h: p.height }), audioBitrate: 192000, muteMonitor: settings.mute }, ({ time, duration, progress, realtime = false }) => {
+        const spent = (performance.now() - began) / 1000, left = progress > 0.03 && spent > 2 ? ` · ${t('export.left', { d: formatTime((spent / progress) * (1 - progress), { ms: false }) })}` : '';
+        setStatus({ state: 'running', realtime, ratio: progress, about, text: progress >= 1 ? t('export.finalizing') : t('export.progress', { p: Math.round(progress * 100), t: formatTime(time, { ms: false }), d: formatTime(duration, { ms: false }) }) + left });
       });
       const name = projectFileName(p.name || 'export', out.ext);
       downloadBlob(out.blob, name);
@@ -55,6 +68,7 @@ export function useExport(onExported?: (r: ExportResult, fileName: string) => vo
       else { console.error(e); setStatus({ state: 'failed', text: t('export.error', { e: why }) }); }
     } finally {
       busy.current = false;
+      void awake?.release().catch(() => {});
       Object.assign(p, before);
     }
   };

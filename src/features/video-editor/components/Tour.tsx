@@ -11,7 +11,7 @@ const STEPS: { key: string; target?: string; tab?: MobileTab }[] = [
   { key: 'templates', target: '#btnTemplates' },
   { key: 'import', target: '#libraryPanel', tab: 'library' },
   { key: 'timeline', target: '#timelinePanel', tab: 'timeline' },
-  { key: 'preview', target: '#previewPanel' },
+  { key: 'preview', target: '#previewPanel', tab: 'preview' },
   { key: 'inspector', target: '#inspectorPanel', tab: 'inspector' },
   { key: 'captions', target: '#btnAutoCaptions', tab: 'timeline' },
   { key: 'export', target: '#btnExport' },

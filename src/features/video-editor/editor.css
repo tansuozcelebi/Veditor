@@ -100,6 +100,8 @@
 .veditor .media-card .thumb.image { background-size: contain; }
 .veditor .media-card .actions { position: absolute; top: 4px; right: 4px; display: none; gap: 3px; }
 .veditor .media-card:hover .actions { display: flex; }
+/* a finger cannot hover */
+@media (hover: none), (max-width: 900px) { .veditor .media-card .actions { display: flex; } }
 .veditor .drag-over { outline: 2px dashed var(--ve-video); outline-offset: -6px; background: rgb(59 130 246 / .06); }
 .veditor .rec-indicator::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ve-playhead); margin-right: 6px; animation: ve-blink 1s infinite; }
 @keyframes ve-blink { 50% { opacity: .2; } }

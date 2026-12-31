@@ -130,6 +130,8 @@ export class Player extends Emitter {
   monitorVolume = 1;
   monitorMuted = false;
   exporting = false;
+  /** Decoded pictures by clip while an export draws the film frame by frame; they stand in for the media elements, which rest. */
+  frames: Map<string, HTMLCanvasElement | OffscreenCanvas> | null = null;
   private _time = 0;
   private _startCtx = 0;
   private _startTime = 0;
@@ -346,6 +348,7 @@ export class Player extends Emitter {
   // ---------- per-frame ----------
   _loop() {
     this._raf = requestAnimationFrame(this._loop);
+    if (this.frames) return; // the export draws
     const t = this.currentTime;
     this._syncElements(t);
     this.render(t);
@@ -370,6 +373,15 @@ export class Player extends Emitter {
     if (clip.fadeIn > 0 && local < clip.fadeIn) g *= clamp(local / clip.fadeIn, 0, 1);
     const rem = clip.duration - local;
     if (clip.fadeOut > 0 && rem < clip.fadeOut) g *= clamp(rem / clip.fadeOut, 0, 1);
+    return g;
+  }
+
+  /** A clip's level at time t: its volume and fades, and the cross-fade of a transition. `e` is its extension, `prev` what it blends out of. */
+  _levelAt(clip: Clip, track: Track, t: number, solo: boolean, e: { until: number } | undefined, prev: Clip | undefined) {
+    const end = clip.start + clip.duration, extended = !!e && t >= end;
+    let g = this._clipGain(clip, track, extended ? end - 1e-6 : t, solo);
+    if (extended) g *= clamp(1 - (t - end) / (e.until - end), 0, 1);
+    if (prev && t < clip.start + clip.transIn.duration) g *= clamp((t - clip.start) / clip.transIn.duration, 0, 1);
     return g;
   }
 
@@ -411,11 +423,7 @@ export class Player extends Emitter {
       const localT = sourceAt(clip, t - clip.start);
       this._routeFx(n, clip);
       if (active) {
-        let g = this._clipGain(clip, track, extended ? end - 1e-6 : t, solo);
-        // audio cross-fade with the neighbouring clip during a transition
-        if (extended) g *= clamp(1 - (t - end) / (e.until - end), 0, 1);
-        const prev = fadeIn.get(clip.id);
-        if (prev && t < clip.start + clip.transIn.duration) g *= clamp((t - clip.start) / clip.transIn.duration, 0, 1);
+        const g = this._levelAt(clip, track, t, solo, e, fadeIn.get(clip.id));
         if (n.gain) n.gain.gain.setTargetAtTime(g, now, 0.005);
         // a clip extended by a transition may run past the end of its media: hold the last frame instead of looping
         const pastEnd = isFinite(el.duration) && localT >= el.duration - 0.01;
@@ -607,12 +615,13 @@ export class Player extends Emitter {
   }
 
   /** Where a media clip lands inside `dest` before any transition: fit, scale and position applied. */
-  _mediaRect(clip: Clip, dest: Rect, forceContain: boolean): (Rect & { el: CanvasImageSource }) | null {
+  _mediaRect(clip: Clip, dest: Rect, forceContain: boolean): (Rect & { el: CanvasImageSource; nw: number; nh: number }) | null {
     const n = this.nodes.get(clip.id);
-    if (!n || !n.el) return null;
-    const el = n.el;
+    const el = this.frames?.get(clip.id) ?? n?.el;
+    if (!el) return null;
     let sw: number, sh: number;
-    if (el instanceof HTMLVideoElement) { if (el.readyState < 2) return null; sw = el.videoWidth; sh = el.videoHeight; }
+    if (!(el instanceof HTMLElement) || el instanceof HTMLCanvasElement) { sw = el.width; sh = el.height; }
+    else if (el instanceof HTMLVideoElement) { if (el.readyState < 2) return null; sw = el.videoWidth; sh = el.videoHeight; }
     else if (el instanceof HTMLImageElement) { if (!el.complete) return null; sw = el.naturalWidth; sh = el.naturalHeight; }
     else return null;
     if (!sw || !sh) return null;
@@ -628,7 +637,7 @@ export class Player extends Emitter {
     dw *= scale; dh *= scale;
     const cx = dest.x + dest.w / 2 + (ox / 100) * dest.w;
     const cy = dest.y + dest.h / 2 + (oy / 100) * dest.h;
-    return { x: cx - dw / 2, y: cy - dh / 2, w: dw, h: dh, el: el as CanvasImageSource };
+    return { x: cx - dw / 2, y: cy - dh / 2, w: dw, h: dh, el: el as CanvasImageSource, nw: sw, nh: sh };
   }
 
   /**
@@ -639,8 +648,7 @@ export class Player extends Emitter {
   _mediaGeom(clip: Clip, dest: Rect, forceContain: boolean): MediaGeom | null {
     const r = this._mediaRect(clip, dest, forceContain);
     if (!r) return null;
-    const el = r.el as HTMLVideoElement | HTMLImageElement;
-    const nw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth, nh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+    const { nw, nh } = r;
     const k = cropOf(clip);
     const left = clip.flipH ? k.r : k.l, top = clip.flipV ? k.b : k.t;
     return {

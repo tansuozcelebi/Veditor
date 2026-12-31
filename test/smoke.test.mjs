@@ -907,22 +907,23 @@ try {
   const menuItems = await page.evaluate(() => { const m = document.getElementById('contextMenu'); return m ? m.querySelectorAll('[data-slot=context-menu-item]').length : 0; });
   check('context menu opens on right-click', menuItems >= 6, `items=${menuItems}`);
   await page.keyboard.press('Escape');
-  await page.click('#btnExportSettings');
+  await page.click('#btnExport');
   await page.selectOption('#exFormat', { index: await page.evaluate(() => [...document.querySelectorAll('#exFormat option')].findIndex((o) => /VP8/.test(o.textContent))) });
-  await page.selectOption('#exRes', { index: 1 });
-  await page.keyboard.press('Escape'); await page.waitForSelector('#exportSettings', { state: 'detached' });
+  await page.keyboard.press('Escape'); await page.waitForSelector('#exportChooser', { state: 'detached' });
   await page.evaluate(() => { const { store } = window.veditor; store.pushHistory(); for (const c of store.project.clips) { if (c.start >= 2) { store.removeClips([c.id], { silent: true }); continue; } if (c.start + c.duration > 2) c.duration = 2 - c.start; } store.changed('trim-for-ui-test'); });
   const sizeBefore = await page.evaluate(() => [window.veditor.store.project.width, window.veditor.store.project.height]);
   // stopping it leaves no file behind
   let downloads = 0; page.on('download', () => downloads++);
-  await page.click('#btnExport'); await page.click('[data-testid=export-cancel]'); await page.waitForSelector('#exportDialog', { state: 'detached' });
-  // one press: no second button to start, none to download
-  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('#btnExport')]);
+  await page.evaluate(() => { const c = window.veditor.exporter, run = c.run; c.run = function (o, p) { c.run = run; return run.call(c, { ...o, realtime: true }, p); }; }); // slow enough to be stopped
+  await page.click('#btnExport'); await page.click('#exportChooser [data-size="480"]'); await page.click('[data-testid=export-cancel]'); await page.waitForSelector('#exportDialog', { state: 'detached' });
+  // the size is asked, and choosing it is the start: no other button, none to download
+  await page.click('#btnExport');
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('#exportChooser [data-size="480"]')]);
   await file.saveAs(join(outDir, 'one-press.webm'));
   await page.waitForSelector('#exportDialog', { state: 'detached' });
   const made = spawnSync(findFfmpeg(), ['-hide_banner', '-i', join(outDir, 'one-press.webm')], { encoding: 'utf8' }).stderr;
   const sizeAfter = await page.evaluate(() => [window.veditor.store.project.width, window.veditor.store.project.height]);
-  check('one press on Export makes the video and downloads it, with the chosen settings', downloads === 1 && /\.webm$/.test(file.suggestedFilename()) && /Video: vp8/.test(made) && !made.includes(`${sizeBefore.join('x')}`) && String(sizeBefore) === String(sizeAfter), JSON.stringify({ downloads, name: file.suggestedFilename(), video: made.match(/Video:.*/)?.[0]?.slice(0, 120), sizeBefore, sizeAfter }));
+  check('Export asks for the size, and choosing one makes the video and downloads it', downloads === 1 && made.includes('x480') && /\.webm$/.test(file.suggestedFilename()) && /Video: vp8/.test(made) && !made.includes(`${sizeBefore.join('x')}`) && String(sizeBefore) === String(sizeAfter), JSON.stringify({ downloads, name: file.suggestedFilename(), video: made.match(/Video:.*/)?.[0]?.slice(0, 120), sizeBefore, sizeAfter }));
   await page.evaluate(() => { const { store } = window.veditor; store.undo(); });
 
   // ---- export (shorten the project first so the real-time export stays quick) ----
@@ -1510,6 +1511,15 @@ try {
       // the editor on the same phone: preview on top, the other panels as tabs, nothing wider than the screen
       await phone.goto(base + '/video-editor');
       await phone.waitForSelector('#mobileTabs', { timeout: 30000 });
+      const step1 = await phone.evaluate(() => ({ tab: document.querySelector('#mobileTabs [aria-selected=true]').dataset.tab, order: [...document.querySelectorAll('#mobileTabs [role=tab]')].map((b) => b.dataset.tab).join(), picture: document.getElementById('previewPanel').getBoundingClientRect().height, pick: !!document.getElementById('btnImportBig') }));
+      await phone.setInputFiles('#fileInput', [join(fixtures, 'clipA.webm'), join(fixtures, 'clipB.webm')]);
+      await phone.waitForSelector('#mobileTabs [data-tab=timeline][aria-selected=true]', { timeout: 30000 });
+      const step2 = await phone.evaluate(() => { const c = window.veditor.store.project.clips; return { clips: c.length, inOrder: c.length === 2 && Math.abs(c[1].start - c[0].start - c[0].duration) < 0.01, timeline: document.getElementById('timelinePanel').getBoundingClientRect().height, picture: document.getElementById('previewPanel').getBoundingClientRect().height }; });
+      await phone.click('#mobileTabs [data-tab=preview]');
+      const step3 = await phone.evaluate(() => ({ picture: document.getElementById('previewPanel').getBoundingClientRect().height, vh: innerHeight }));
+      check('a phone leads from importing to the timeline to the player',
+        step1.tab === 'library' && step1.order.startsWith('library,timeline,preview') && step1.picture === 0 && step1.pick && step2.clips === 2 && step2.inOrder && step2.timeline > 200 && step2.picture > 150 && step3.picture > step3.vh * 0.6,
+        JSON.stringify({ step1, step2, step3 }));
       await phone.click('#mobileTabs [data-tab=inspector]');
       await phone.waitForTimeout(300);
       const ed = await phone.evaluate(() => {

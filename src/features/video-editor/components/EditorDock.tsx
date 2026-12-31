@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef, useState, type ComponentProps } from 'react';
-import { LayoutDashboard } from 'lucide-react';
+import { Check, EllipsisVertical, LayoutDashboard, SlidersHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent, themeDark } from 'dockview-react';
@@ -197,37 +197,48 @@ export function EditorDock({ panels, onHandle, className }: { panels: DockPanelP
   );
 }
 
-/** Panels a phone shows under the preview, one at a time. */
-const MOBILE_TABS: Exclude<PanelId, 'preview'>[] = ['timeline', 'inspector', 'library', 'source', 'scopes'];
-export type MobileTab = (typeof MOBILE_TABS)[number];
+/** The way through the editor on a phone: import, arrange, watch. */
+const MOBILE_STEPS = ['library', 'timeline', 'preview'] as const;
+const MOBILE_EXTRAS = ['source', 'scopes'] as const;
+export type MobileTab = PanelId;
+/** What sits under the picture; the import player has a picture of its own, and importing needs none. */
+const MOBILE_PANELS: Exclude<PanelId, 'preview'>[] = ['library', 'timeline', 'inspector', 'source', 'scopes'];
+const WITH_PICTURE: MobileTab[] = ['timeline', 'inspector', 'scopes'];
 
-const MOBILE_COMPONENTS: Record<MobileTab, () => React.ReactElement> = { timeline: TimelineDockPanel, inspector: InspectorPanel, library: LibraryPanel, source: SourcePanel, scopes: ScopesDockPanel };
+const MOBILE_COMPONENTS: Record<(typeof MOBILE_PANELS)[number], () => React.ReactElement> = { timeline: TimelineDockPanel, inspector: InspectorPanel, library: LibraryPanel, source: SourcePanel, scopes: ScopesDockPanel };
 
 /**
- * The workspace on a phone: docking five panels side by side does not fit a 400-pixel screen, so the
- * preview keeps the top and the other panels share the rest as tabs. Every panel stays mounted, so a
- * tab switch keeps the timeline's scroll, the source player and the inspector exactly where they were.
+ * The workspace on a phone. Three numbered steps lead from the files to the finished film: importing has
+ * the screen to itself, the timeline comes with a small picture above it, the player shows it large.
+ * Properties and the rest are beside the steps. Every panel stays mounted, so switching keeps the
+ * timeline's scroll, the import player and the properties exactly where they were.
  */
-export function MobileWorkspace({ panels, tab, onTab, className }: { panels: DockPanelProps; tab: MobileTab; onTab: (tab: MobileTab) => void; className?: string }) {
+export function MobileWorkspace({ panels, tab, onTab, done, className }: { panels: DockPanelProps; tab: MobileTab; onTab: (tab: MobileTab) => void; /** The steps that have something in them. */ done: MobileTab[]; className?: string }) {
   const { t } = useI18n();
+  const extra = (MOBILE_EXTRAS as readonly PanelId[]).includes(tab);
+  const item = 'text-muted-foreground flex min-w-0 flex-col items-center justify-end gap-1 px-1 py-1.5 text-[11px] leading-tight font-medium', on = 'text-foreground shadow-[inset_0_-2px_0_var(--ve-video)]';
   return (
     <PanelPropsContext.Provider value={panels}>
       <div className={cn('flex min-h-0 flex-col', className)} id="mobileWorkspace">
-        <div className="flex h-[36vh] min-h-[200px] shrink-0 flex-col border-b [&>*]:min-h-0 [&>*]:flex-1">
-          <PreviewPanel />
-        </div>
         <div role="tablist" aria-label={t('panel.mobileTabs')} className="bg-card flex shrink-0 border-b" id="mobileTabs">
-          {MOBILE_TABS.map((id) => (
-            <button
-              key={id} type="button" role="tab" data-tab={id} aria-selected={tab === id}
-              className={cn('text-muted-foreground flex-1 truncate px-1 py-2 text-xs font-medium', tab === id && 'text-foreground shadow-[inset_0_-2px_0_var(--ve-video)]')}
-              onClick={() => onTab(id)}
-            >
-              {t(PANEL_TITLE[id])}
+          {MOBILE_STEPS.map((id, i) => (
+            <button key={id} type="button" role="tab" data-tab={id} aria-selected={tab === id} className={cn(item, 'flex-auto', tab === id && on)} onClick={() => onTab(id)}>
+              <span aria-hidden className={cn('bg-muted grid size-4.5 shrink-0 place-items-center rounded-full text-[10px]', done.includes(id) && 'bg-emerald-600 text-white', tab === id && 'bg-sky-600 text-white')}>{done.includes(id) && tab !== id ? <Check className="size-3" /> : i + 1}</span>
+              <span className="max-w-full truncate">{t(`mobile.${id}`)}</span>
             </button>
           ))}
+          <button type="button" role="tab" data-tab="inspector" aria-selected={tab === 'inspector'} className={cn(item, 'flex-auto border-l', tab === 'inspector' && on)} onClick={() => onTab('inspector')}><SlidersHorizontal className="size-4" /><span className="max-w-full truncate">{t('inspector.title')}</span></button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><button type="button" id="btnMobileMore" aria-label={t('mobile.more')} className={cn(item, 'w-9 shrink-0 justify-center', extra && on)}><EllipsisVertical className="size-4" /></button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="dark bg-popover text-popover-foreground">
+              {MOBILE_EXTRAS.map((id) => <DropdownMenuItem key={id} data-tab={id} onSelect={() => onTab(id)}>{t(PANEL_TITLE[id])}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-        {MOBILE_TABS.map((id) => {
+        <div className={cn('min-h-0 flex-col border-b [&>*]:min-h-0 [&>*]:flex-1', tab === 'preview' ? 'flex flex-1' : WITH_PICTURE.includes(tab) ? 'flex h-[34vh] min-h-[190px] shrink-0' : 'hidden')}>
+          <PreviewPanel />
+        </div>
+        {MOBILE_PANELS.map((id) => {
           const Panel = MOBILE_COMPONENTS[id];
           return (
             <div key={id} role="tabpanel" className="min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1" style={{ display: tab === id ? 'flex' : 'none' }}>
